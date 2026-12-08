@@ -21,6 +21,30 @@ With `--openapi`, the server describes its own API as an OpenAPI 3.1 document. W
 curl http://127.0.0.1:7319/api/v1/openapi.json
 ```
 
+## MCP endpoint
+
+`POST /mcp` serves stow's agent skills over the Model Context Protocol. It is always on and serves only the skills, not your data. Agents read and write keys through the HTTP API or the `stow` command, as the skills explain.
+
+It speaks MCP revision `2026-07-28` with the [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) and nothing older. Each request is answered on its own with a single JSON response. There is no session and no event stream.
+
+| Method | Returns |
+|--------|---------|
+| `server/discover` | Supported version, the `resources` capability, and the `io.modelcontextprotocol/skills` extension |
+| `skills/list` | Every skill: its URI, frontmatter, and a SHA-256 digest and size for `SKILL.md` |
+| `skills/get` | One skill by `uri` |
+| `resources/list` | Each `SKILL.md` as a resource |
+| `resources/read` | The text of `skill://stow/SKILL.md` or `skill://stow-hooks/SKILL.md` |
+
+What happens when a request is wrong:
+
+- **Missing or mismatched headers.** Requests must carry `MCP-Protocol-Version` and `Mcp-Method`, and `resources/read` also needs `Mcp-Name`. They must match the body, or the reply is `400` with error `-32020`.
+- **Another protocol version, or a legacy `initialize`.** The reply is `400` with error `-32022`, listing the supported version.
+- **An unknown method.** The reply is `404` with error `-32601`.
+- **An unknown skill or resource.** The reply is error `-32602`.
+- **A notification** (no `id`). The reply is `202` with no body.
+- **A browser `Origin` that is not a loopback host.** The reply is `403`, so a web page cannot reach stow through DNS rebinding.
+- **`GET` or `DELETE`.** The reply is `405`.
+
 ## Key-value API
 
 Values are limited to 1024 bytes by default; change it with `stow serve --max-value-size <BYTES>`, up to 1048576 (1 MiB); larger settings are refused at startup. Values over the limit get a `413` response. Keys are 1 to 32 bytes and may contain `/`.
