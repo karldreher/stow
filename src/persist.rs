@@ -38,7 +38,7 @@ pub struct SavedEntry {
     /// Entry key.
     pub key: String,
     /// Raw value bytes.
-    pub value: Vec<u8>,
+    pub value: Bytes,
     /// Entry version at save time.
     pub version: u64,
     /// Absolute expiry in milliseconds since the UNIX epoch; `None` never
@@ -193,7 +193,7 @@ pub fn load(path: &Path, store: &Store, now: Instant) -> Result<Option<usize>, P
                     Some(Duration::from_millis(remaining))
                 }
             };
-            Some((saved.key, Bytes::from(saved.value), saved.version, ttl))
+            Some((saved.key, saved.value, saved.version, ttl))
         })
         .collect();
     let restored = live.len();
@@ -218,7 +218,7 @@ pub fn save(path: &Path, store: &Store, now: Instant) -> Result<usize, PersistEr
         .into_iter()
         .map(|(key, current)| SavedEntry {
             key,
-            value: current.value.to_vec(),
+            value: current.value,
             version: current.version,
             expires_at_unix_ms: current
                 .ttl_remaining
@@ -270,7 +270,7 @@ mod tests {
     fn entry(key: &str) -> SavedEntry {
         SavedEntry {
             key: key.into(),
-            value: b"v".to_vec(),
+            value: Bytes::from_static(b"v"),
             version: 3,
             expires_at_unix_ms: None,
         }
@@ -281,6 +281,14 @@ mod tests {
         let entries = vec![entry("a"), entry("b")];
         let decoded = decode(Path::new("f"), &encode(&entries)).unwrap();
         assert_eq!(decoded, entries);
+    }
+
+    #[test]
+    fn encode_keeps_the_format_1_byte_layout() {
+        // Header, entry count, key, value, version, no expiry. Existing save
+        // files depend on these exact bytes.
+        let expected = b"STOW\x01\x00\x01\x01a\x01v\x03\x00";
+        assert_eq!(encode(&[entry("a")]), expected);
     }
 
     #[test]
