@@ -30,10 +30,10 @@ jobs:
             target: x86_64-apple-darwin
           - platform: linux-x86_64
             os: ubuntu-24.04
-            target: x86_64-unknown-linux-musl
+            target: x86_64-unknown-linux-gnu
           - platform: linux-arm64
             os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
+            target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -52,7 +52,23 @@ jobs:
           fi
 
       - name: Build release binary
+        if: runner.os != 'Linux'
         run: cargo build --release --locked --target ${{ matrix.target }}
+
+      # Exact versions keep releases repeatable. A virtual environment is needed
+      # because the runner's system Python refuses direct installs.
+      - name: Install Zig and cargo-zigbuild
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zigbuild"
+          "$RUNNER_TEMP/zigbuild/bin/pip" install ziglang==0.17.1 cargo-zigbuild==0.24.1
+          echo "$RUNNER_TEMP/zigbuild/bin" >> "$GITHUB_PATH"
+
+      # The .2.28 suffix sets the oldest glibc the binary runs on. Output still
+      # lands under the plain triple.
+      - name: Build Linux release binary
+        if: runner.os == 'Linux'
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }}.2.28
 
       - name: Package archive
         run: |
