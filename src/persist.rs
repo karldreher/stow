@@ -284,6 +284,14 @@ mod tests {
     }
 
     #[test]
+    fn encode_keeps_the_format_1_byte_layout() {
+        // Header, entry count, key, value, version, no expiry. Existing save
+        // files depend on these exact bytes.
+        let expected = b"STOW\x01\x00\x01\x01a\x01v\x03\x00";
+        assert_eq!(encode(&[entry("a")]), expected);
+    }
+
+    #[test]
     fn decode_rejects_bad_magic() {
         let mut bytes = encode(&[entry("a")]);
         bytes[0] = b'X';
