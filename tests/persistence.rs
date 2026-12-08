@@ -94,7 +94,7 @@ fn entries_that_expired_while_stopped_are_dropped_on_load() {
     let path = dir.join("state.bin");
     let entry = |key: &str, expires_at_unix_ms| SavedEntry {
         key: key.into(),
-        value: b"v".to_vec(),
+        value: "v".into(),
         version: 4,
         expires_at_unix_ms,
     };

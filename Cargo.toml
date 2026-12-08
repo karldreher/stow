@@ -1,6 +1,6 @@
 [package]
 name = "stow"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 description = "Minimal local in-memory KV server for process coordination"
 license = "MIT"
@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
-bytes = { version = "1", default-features = false }
+bytes = { version = "1", default-features = false, features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 http-body-util = { version = "0.1", default-features = false }
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
