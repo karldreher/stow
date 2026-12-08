@@ -93,6 +93,23 @@ Data lives in memory only and is lost when the server stops, unless you pass `--
 
 For more examples, including conditional writes, expiring leases, and the full API reference, see [USAGE.md](USAGE.md).
 
+# Use with agents
+
+The server teaches agents how to use it. It serves two [agent skills](https://agentskills.io) over MCP at `http://127.0.0.1:7319/mcp`:
+
+- `stow` covers locks, consensus, and waiting on shared state, with what to do for each exit code.
+- `stow-hooks` sets up Claude Code hooks so sessions take turns on a command, such as your test suite, automatically. The hooks fail open: if stow is down, Claude carries on without the lock.
+
+The skills are built into the binary, so they always match the server you're running. There's nothing else to install.
+
+For Claude Code (v2.1.331 or later), start `stow serve` and add the server once:
+
+```sh
+claude mcp add --transport http stow http://127.0.0.1:7319/mcp
+```
+
+The skills then show up as `/stow:stow` and `/stow:stow-hooks`, and Claude loads them when the work calls for it. Skills over MCP are in public beta in Claude Code and load in interactive sessions only, not in `claude -p`. Any other MCP client that supports the [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) can use them too.
+
 # Memory
 
 `stow` has the capability to run many instances side by side, so it keeps memory small.  The key table shrinks after large deletes and expiry sweeps.
