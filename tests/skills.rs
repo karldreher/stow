@@ -5,7 +5,10 @@ use clap::Parser;
 use stow::cli::Cli;
 
 /// Every served `SKILL.md`, by name.
-const SKILLS: [(&str, &str); 1] = [("stow", include_str!("../skills/stow/SKILL.md"))];
+const SKILLS: [(&str, &str); 2] = [
+    ("stow", include_str!("../skills/stow/SKILL.md")),
+    ("stow-hooks", include_str!("../skills/stow-hooks/SKILL.md")),
+];
 
 /// Placeholders and shell variables in the skills, with sample values.
 const SAMPLES: [(&str, &str); 9] = [

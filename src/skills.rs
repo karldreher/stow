@@ -9,7 +9,10 @@ use std::sync::OnceLock;
 use sha2::{Digest, Sha256};
 
 /// The `SKILL.md` sources, in the order they are listed.
-const SOURCES: [&str; 1] = [include_str!("../skills/stow/SKILL.md")];
+const SOURCES: [&str; 2] = [
+    include_str!("../skills/stow/SKILL.md"),
+    include_str!("../skills/stow-hooks/SKILL.md"),
+];
 
 /// One served skill, parsed from its `SKILL.md`.
 pub(crate) struct Skill {
@@ -100,7 +103,7 @@ mod tests {
     #[test]
     fn every_source_parses_with_a_valid_name_and_description() {
         let names: Vec<_> = all().iter().map(|skill| skill.name).collect();
-        assert_eq!(names, ["stow"]);
+        assert_eq!(names, ["stow", "stow-hooks"]);
         for skill in all() {
             assert!(valid_name(skill.name), "{}", skill.name);
             assert!(

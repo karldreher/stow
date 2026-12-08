@@ -136,7 +136,7 @@ async fn listed_skills_match_the_files_read_back() {
         .iter()
         .map(|skill| skill["frontmatter"]["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["stow"]);
+    assert_eq!(names, ["stow", "stow-hooks"]);
 
     for skill in skills {
         let uri = skill["uri"].as_str().unwrap();
