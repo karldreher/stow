@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
+use crate::mcp;
 use crate::persist::{self, PersistError};
 use crate::store::{Condition, Current, DeleteOutcome, MAX_KEY_LEN, SetOutcome, Store};
 
@@ -590,6 +591,7 @@ struct ApiDoc;
 
 /// Builds the application router over `store`.
 ///
+/// `POST /mcp` serves the built-in agent skills over MCP.
 /// Values larger than `max_value_size` bytes are rejected with 413. When
 /// `openapi` is true, `GET /api/v1/openapi.json` serves the OpenAPI document,
 /// which is rendered once here.
@@ -619,7 +621,8 @@ pub fn router(store: Arc<Store>, max_value_size: usize, openapi: bool) -> Router
             post(post_value).layer(DefaultBodyLimit::max(post_limit)),
         )
         .route("/api/v1/delete/{*key}", delete(delete_value))
-        .route("/api/v1/keys", get(list_keys));
+        .route("/api/v1/keys", get(list_keys))
+        .route("/mcp", post(mcp::handle));
     if openapi {
         let spec = Bytes::from(
             ApiDoc::openapi()

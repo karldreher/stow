@@ -12,7 +12,10 @@
 //!   behind `get --wait-for` and `lock --wait`.
 //! - [`server`] binds a loopback TCP listener and serves the HTTP/JSON API
 //!   under `/api/v1/`.
+//! - `mcp` answers `POST /mcp`, serving the agent skills in `skills` over
+//!   the Model Context Protocol.
 //! - [`persist`] reads and writes the optional `--save-file`.
+//! - `skills` compiles the `SKILL.md` files under `skills/` into the binary.
 //! - [`store`] holds the key-value state in memory.
 //!
 //! # Concurrency model
@@ -28,6 +31,8 @@
 //!   [`server::on_shutdown`].
 //! - New client subcommands add a variant to [`cli::Command`] and a function in
 //!   [`client`].
+//! - A new served skill is a `skills/<name>/SKILL.md` added to the list in
+//!   `skills`.
 //! - `--openapi` adds a route in [`server::router`] and a flag in
 //!   [`cli::ServeArgs`].
 
@@ -37,6 +42,8 @@
 
 pub mod cli;
 pub mod client;
+mod mcp;
 pub mod persist;
 pub mod server;
+mod skills;
 pub mod store;
