@@ -1,6 +1,6 @@
 [package]
 name = "stow"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "Minimal local in-memory KV server for process coordination"
 license = "MIT"
@@ -26,7 +26,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 sha2 = { version = "0.11", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "signal", "macros", "time", "sync"] }
-utoipa = { version = "5", default-features = false, features = ["macros"] }
+utoipa = { version = "6", default-features = false, features = ["macros"] }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["io-util", "rt", "net", "macros", "sync", "time"] }
