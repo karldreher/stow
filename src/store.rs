@@ -94,6 +94,26 @@ pub enum DeleteOutcome {
     NotFound,
 }
 
+/// The map and what the sweep needs to know about it.
+#[derive(Debug, Default)]
+struct Entries {
+    /// Every stored entry by key, including expired ones not yet swept.
+    map: HashMap<String, Entry>,
+    /// No entry expires before this instant; `None` means none expires at all.
+    /// It lets the sweep skip its scan. Overwrites and deletes may leave it
+    /// earlier than necessary, which costs one extra scan and nothing else.
+    next_expiry: Option<Instant>,
+}
+
+impl Entries {
+    /// Inserts `entry` under `key`. Every insert goes through here so that
+    /// `next_expiry` never misses a deadline.
+    fn insert(&mut self, key: String, entry: Entry) {
+        self.next_expiry = self.next_expiry.into_iter().chain(entry.expires_at).min();
+        self.map.insert(key, entry);
+    }
+}
+
 /// Returns the map's spare capacity to the allocator once fewer than a
 /// quarter of its slots are in use.
 ///
@@ -116,7 +136,7 @@ fn shrink_if_sparse(entries: &mut HashMap<String, Entry>) {
 #[derive(Debug, Default)]
 pub struct Store {
     /// All entries, guarded by the single store lock.
-    entries: Mutex<HashMap<String, Entry>>,
+    entries: Mutex<Entries>,
 }
 
 impl Store {
@@ -124,6 +144,7 @@ impl Store {
     pub fn get(&self, key: &str, now: Instant) -> Option<Current> {
         let entries = self.lock();
         entries
+            .map
             .get(key)
             .filter(|entry| !entry.is_expired(now))
             .map(|entry| entry.current(now))
@@ -142,7 +163,7 @@ impl Store {
         now: Instant,
     ) -> SetOutcome {
         let mut entries = self.lock();
-        let live = entries.get(&key).filter(|entry| !entry.is_expired(now));
+        let live = entries.map.get(&key).filter(|entry| !entry.is_expired(now));
         match (condition, live) {
             (Condition::IfAbsent, Some(entry)) => {
                 return SetOutcome::Conflict(entry.current(now));
@@ -162,14 +183,14 @@ impl Store {
     /// O(1) on average.
     pub fn delete(&self, key: &str, if_value: Option<&[u8]>, now: Instant) -> DeleteOutcome {
         let mut entries = self.lock();
-        let Some(entry) = entries.get(key).filter(|entry| !entry.is_expired(now)) else {
+        let Some(entry) = entries.map.get(key).filter(|entry| !entry.is_expired(now)) else {
             return DeleteOutcome::NotFound;
         };
         if if_value.is_some_and(|expected| entry.value.as_ref() != expected) {
             return DeleteOutcome::Conflict(entry.current(now));
         }
-        entries.remove(key);
-        shrink_if_sparse(&mut entries);
+        entries.map.remove(key);
+        shrink_if_sparse(&mut entries.map);
         DeleteOutcome::Deleted
     }
 
@@ -180,6 +201,7 @@ impl Store {
     pub fn keys(&self, prefix: Option<&str>, now: Instant) -> Vec<String> {
         let entries = self.lock();
         let mut keys: Vec<String> = entries
+            .map
             .iter()
             .filter(|(key, entry)| {
                 !entry.is_expired(now) && prefix.is_none_or(|prefix| key.starts_with(prefix))
@@ -191,13 +213,26 @@ impl Store {
         keys
     }
 
-    /// Frees expired entries and returns how many were removed. O(n).
+    /// Frees expired entries and returns how many were removed.
+    ///
+    /// O(1) when nothing is due yet, O(n) otherwise.
     pub fn sweep(&self, now: Instant) -> usize {
         let mut entries = self.lock();
-        let before = entries.len();
-        entries.retain(|_, entry| !entry.is_expired(now));
-        shrink_if_sparse(&mut entries);
-        before - entries.len()
+        if entries.next_expiry.is_none_or(|at| now < at) {
+            return 0;
+        }
+        let before = entries.map.len();
+        let mut next_expiry: Option<Instant> = None;
+        entries.map.retain(|_, entry| {
+            let live = !entry.is_expired(now);
+            if live {
+                next_expiry = next_expiry.into_iter().chain(entry.expires_at).min();
+            }
+            live
+        });
+        entries.next_expiry = next_expiry;
+        shrink_if_sparse(&mut entries.map);
+        before - entries.map.len()
     }
 
     /// Returns every live entry with its key, in arbitrary order. O(n) in
@@ -208,6 +243,7 @@ impl Store {
     pub fn snapshot(&self, now: Instant) -> Vec<(String, Current)> {
         let entries = self.lock();
         entries
+            .map
             .iter()
             .filter(|(_, entry)| !entry.is_expired(now))
             .map(|(key, entry)| (key.clone(), entry.current(now)))
@@ -233,12 +269,12 @@ impl Store {
 
     /// Number of stored entries, including expired ones not yet swept.
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().map.len()
     }
 
     /// Whether the store holds no entries, including expired ones not yet swept.
     pub fn is_empty(&self) -> bool {
-        self.lock().is_empty()
+        self.lock().map.is_empty()
     }
 
     /// Acquires the store lock.
@@ -247,7 +283,7 @@ impl Store {
     ///
     /// Panics if the lock is poisoned, which only happens after another
     /// thread panicked while holding it.
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Entries> {
         self.entries.lock().expect("store lock poisoned")
     }
 }
@@ -425,9 +461,41 @@ mod tests {
         assert_eq!(store.len(), 1);
     }
 
+    #[test]
+    fn sweep_still_finds_later_deadlines_after_an_early_one() {
+        let (store, now) = (Store::default(), Instant::now());
+        let secs = |n| Some(Duration::from_secs(n));
+        store.set(
+            "late".into(),
+            Bytes::new(),
+            secs(10),
+            Condition::Always,
+            now,
+        );
+        store.set(
+            "early".into(),
+            Bytes::new(),
+            secs(1),
+            Condition::Always,
+            now,
+        );
+        assert_eq!(store.sweep(now + Duration::from_secs(1)), 1);
+        assert_eq!(store.sweep(now + Duration::from_secs(5)), 0);
+        assert_eq!(store.sweep(now + Duration::from_secs(10)), 1);
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn sweep_finds_the_deadline_of_a_restored_entry() {
+        let (store, now) = (Store::default(), Instant::now());
+        let ttl = Duration::from_secs(1);
+        store.restore([("k".to_string(), Bytes::new(), 1, Some(ttl))], now);
+        assert_eq!(store.sweep(now + ttl), 1);
+    }
+
     /// Current capacity of the underlying map.
     fn capacity(store: &Store) -> usize {
-        store.lock().capacity()
+        store.lock().map.capacity()
     }
 
     #[test]
