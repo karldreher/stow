@@ -29,6 +29,15 @@ const TTL_MS: u64 = 300_000;
 /// Short guidance returned by `server/discover`.
 const INSTRUCTIONS: &str = "stow is a local key-value server that agents use to take turns on shared resources (locks) and to agree on values (consensus). Load the stow skill before using it.";
 
+/// MIME type of every served skill file.
+const SKILL_MIME_TYPE: &str = "text/markdown";
+
+/// `_meta` key a request uses to state its protocol revision.
+const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+
+/// `_meta` key under which results identify this server.
+const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
+
 /// JSON-RPC code for a body that is not JSON.
 const PARSE_ERROR: i64 = -32700;
 
@@ -171,7 +180,7 @@ fn dispatch(headers: &HeaderMap, method: &str, params: &Value) -> Result<Value, 
                 "uri": skill.uri,
                 "name": skill.name,
                 "description": skill.description,
-                "mimeType": "text/markdown",
+                "mimeType": SKILL_MIME_TYPE,
                 "size": skill.text.len(),
             })).collect::<Vec<_>>(),
         }))),
@@ -190,7 +199,7 @@ fn dispatch(headers: &HeaderMap, method: &str, params: &Value) -> Result<Value, 
                 err
             })?;
             Ok(complete(json!({
-                "contents": [{"uri": skill.uri, "mimeType": "text/markdown", "text": skill.text}],
+                "contents": [{"uri": skill.uri, "mimeType": SKILL_MIME_TYPE, "text": skill.text}],
             })))
         }
         _ => Err(RpcError::new(
@@ -208,7 +217,7 @@ fn dispatch(headers: &HeaderMap, method: &str, params: &Value) -> Result<Value, 
 /// unsupported-version error, which lists the version they need, rather than
 /// a header error they cannot act on.
 fn check_version(headers: &HeaderMap, method: &str, params: &Value) -> Result<(), RpcError> {
-    let meta = params["_meta"]["io.modelcontextprotocol/protocolVersion"].as_str();
+    let meta = params["_meta"][META_PROTOCOL_VERSION].as_str();
     match header_str(headers, "mcp-protocol-version") {
         None if method == "initialize" => Err(RpcError::unsupported_version(
             params["protocolVersion"].as_str(),
@@ -232,7 +241,7 @@ fn complete(mut result: Value) -> Value {
     result["ttlMs"] = json!(TTL_MS);
     result["cacheScope"] = json!("public");
     result["_meta"] = json!({
-        "io.modelcontextprotocol/serverInfo": {"name": "stow", "version": env!("CARGO_PKG_VERSION")},
+        META_SERVER_INFO: {"name": "stow", "version": env!("CARGO_PKG_VERSION")},
     });
     result
 }
