@@ -174,6 +174,7 @@ impl Store {
     /// Returns the sorted live keys that start with `prefix` (all when `None`).
     ///
     /// O(n) to scan plus O(k log k) to sort the k matches, so output is stable.
+    /// The lock covers only the scan.
     pub fn keys(&self, prefix: Option<&str>, now: Instant) -> Vec<String> {
         let entries = self.lock();
         let mut keys: Vec<String> = entries
@@ -183,6 +184,7 @@ impl Store {
             })
             .map(|(key, _)| key.clone())
             .collect();
+        drop(entries);
         keys.sort_unstable();
         keys
     }
