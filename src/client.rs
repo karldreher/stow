@@ -1,9 +1,9 @@
 //! Client subcommands: `get`, `set`, `del`, `keys`, `lock`, and `unlock`.
 //!
-//! Each command opens one short-lived HTTP/1.1 connection per request and
-//! maps the response to an [`ExitStatus`]. Waiting is client-side polling
-//! over `GET /api/v1/get/{key}`, so the server needs no long-poll or watch
-//! support and its idle memory is unchanged.
+//! Each command opens one HTTP/1.1 connection, keeps it for as long as it
+//! runs, and maps the response to an [`ExitStatus`]. Waiting is client-side
+//! polling over `GET /api/v1/get/{key}`, so the server needs no long-poll or
+//! watch support. Each waiter does hold one idle connection while it waits.
 
 use std::fmt;
 use std::io::{Read, Write};
@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1::{self, SendRequest};
-use hyper::header::{CONNECTION, HOST};
+use hyper::header::HOST;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
@@ -100,16 +100,21 @@ impl Reply {
     }
 }
 
-/// Connection details for one stow server.
+/// A connection to one stow server, reused between requests.
 struct Client {
     /// Address of the server.
     addr: SocketAddr,
+    /// The open connection, once a request has succeeded on it.
+    idle: Option<SendRequest<Full<Bytes>>>,
 }
 
 impl Client {
     /// A client for the server named by `args`.
     fn new(args: &ClientArgs) -> Self {
-        Self { addr: args.addr }
+        Self {
+            addr: args.addr,
+            idle: None,
+        }
     }
 
     /// An [`Unreachable`] error for this server.
@@ -153,7 +158,6 @@ impl Client {
             .method(method)
             .uri(target)
             .header(HOST, self.addr.to_string())
-            .header(CONNECTION, "close")
             .body(Full::new(body))
             .expect("method, target, and headers are valid");
         let response = sender
@@ -170,20 +174,43 @@ impl Client {
         Ok(Reply { status, body })
     }
 
-    /// Sends one request on a fresh connection and reads the whole response.
+    /// Sends one request, reusing the open connection when there is one, and
+    /// reads the whole response.
+    ///
+    /// A connection the server has closed is replaced. If it breaks only once
+    /// a request is on it, a `GET` is tried again on a new connection. Other
+    /// methods are not, because the server may already have applied them, and
+    /// repeating a lock write would then report a conflict with itself.
     ///
     /// # Errors
     ///
-    /// Returns [`Unreachable`] if the connection cannot be made or breaks
-    /// before a full response arrives.
+    /// Returns [`Unreachable`] if a connection cannot be made or breaks before
+    /// a full response arrives.
     async fn request(
-        &self,
+        &mut self,
         method: Method,
         target: &str,
         body: Bytes,
     ) -> Result<Reply, Unreachable> {
+        if let Some(mut sender) = self.idle.take()
+            && sender.ready().await.is_ok()
+        {
+            match self
+                .send(&mut sender, method.clone(), target, body.clone())
+                .await
+            {
+                Ok(reply) => {
+                    self.idle = Some(sender);
+                    return Ok(reply);
+                }
+                Err(err) if method != Method::GET => return Err(err),
+                Err(_) => {}
+            }
+        }
         let mut sender = self.connect().await?;
-        self.send(&mut sender, method, target, body).await
+        let reply = self.send(&mut sender, method, target, body).await?;
+        self.idle = Some(sender);
+        Ok(reply)
     }
 
     /// Sends a request whose only successful answer is 200 and returns its
@@ -194,7 +221,7 @@ impl Client {
     /// Reports any other outcome on stderr and returns the matching
     /// [`ExitStatus`].
     async fn expect_ok(
-        &self,
+        &mut self,
         method: Method,
         target: &str,
         body: Bytes,
@@ -211,7 +238,7 @@ impl Client {
     }
 
     /// `GET /api/v1/get/{key}`.
-    async fn get(&self, key: &str) -> Result<Reply, Unreachable> {
+    async fn get(&mut self, key: &str) -> Result<Reply, Unreachable> {
         let target = format!("/api/v1/get/{}", encode(key, true));
         self.request(Method::GET, &target, Bytes::new()).await
     }
@@ -340,7 +367,7 @@ impl Waiter {
 /// With `--wait-for absent` nothing is printed. A poll that sees the key in
 /// any other state than the one asked for just waits again.
 pub async fn get(args: GetArgs, out: &mut impl Write) -> ExitStatus {
-    let client = Client::new(&args.client);
+    let mut client = Client::new(&args.client);
     let mut waiter = Waiter::new(&args.wait);
     loop {
         let reply = match client.get(&args.key).await {
@@ -389,7 +416,7 @@ pub async fn set(args: SetArgs) -> ExitStatus {
         params.push(format!("if_value={}", encode(expected, false)));
     }
     let target = format!("/api/v1/set/{}{}", encode(&args.key, true), query(&params));
-    let client = Client::new(&args.client);
+    let mut client = Client::new(&args.client);
     client
         .expect_ok(Method::PUT, &target, Bytes::from(value))
         .await
@@ -397,7 +424,7 @@ pub async fn set(args: SetArgs) -> ExitStatus {
 }
 
 /// Sends `DELETE` for `key`, optionally guarded by `if_value`.
-async fn delete(client: &Client, key: &str, if_value: Option<&str>) -> ExitStatus {
+async fn delete(client: &mut Client, key: &str, if_value: Option<&str>) -> ExitStatus {
     let params: Vec<String> = if_value
         .map(|value| format!("if_value={}", encode(value, false)))
         .into_iter()
@@ -411,8 +438,8 @@ async fn delete(client: &Client, key: &str, if_value: Option<&str>) -> ExitStatu
 
 /// Runs `stow del`.
 pub async fn del(args: DelArgs) -> ExitStatus {
-    let client = Client::new(&args.client);
-    delete(&client, &args.key, args.if_value.as_deref()).await
+    let mut client = Client::new(&args.client);
+    delete(&mut client, &args.key, args.if_value.as_deref()).await
 }
 
 /// Runs `stow keys`: prints one key per line.
@@ -423,7 +450,7 @@ pub async fn keys(args: KeysArgs, out: &mut impl Write) -> ExitStatus {
         .map(|prefix| format!("prefix={}", encode(prefix, false)))
         .collect();
     let target = format!("/api/v1/keys{}", query(&params));
-    let client = Client::new(&args.client);
+    let mut client = Client::new(&args.client);
     let body = match client.expect_ok(Method::GET, &target, Bytes::new()).await {
         Ok(body) => body,
         Err(status) => return status,
@@ -449,7 +476,7 @@ pub async fn lock(args: LockArgs, out: &mut impl Write) -> ExitStatus {
     let owner = args
         .owner
         .unwrap_or_else(|| format!("stow-{}", std::process::id()));
-    let client = Client::new(&args.client);
+    let mut client = Client::new(&args.client);
     let target = format!(
         "/api/v1/set/{}?if_absent=true&ttl={}",
         encode(&args.key, true),
@@ -490,6 +517,69 @@ pub async fn lock(args: LockArgs, out: &mut impl Write) -> ExitStatus {
 
 /// Runs `stow unlock`: deletes the key only if `--owner` still holds it.
 pub async fn unlock(args: UnlockArgs) -> ExitStatus {
-    let client = Client::new(&args.client);
-    delete(&client, &args.key, Some(&args.owner)).await
+    let mut client = Client::new(&args.client);
+    delete(&mut client, &args.key, Some(&args.owner)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    /// A server that answers every request with an empty 200 and closes each
+    /// connection after `per_connection` responses. Returns a client for it
+    /// and the number of connections it has accepted.
+    async fn fake_server(per_connection: usize) -> (Client, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = accepted.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut request = [0; 1024];
+                    for _ in 0..per_connection {
+                        if stream.read(&mut request).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+                        stream.write_all(reply).await.unwrap();
+                    }
+                });
+            }
+        });
+        let client = Client::new(&ClientArgs { addr });
+        (client, accepted)
+    }
+
+    /// Sends `requests` polls and asserts that each one is answered.
+    async fn poll(client: &mut Client, requests: usize) {
+        for _ in 0..requests {
+            let Ok(reply) = client.get("k").await else {
+                panic!("request failed");
+            };
+            assert_eq!(reply.status, StatusCode::OK);
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_share_one_connection() {
+        let (mut client, accepted) = fake_server(usize::MAX).await;
+        poll(&mut client, 5).await;
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_closed_connection_is_replaced() {
+        let (mut client, accepted) = fake_server(1).await;
+        poll(&mut client, 3).await;
+        assert_eq!(accepted.load(Ordering::SeqCst), 3);
+    }
 }

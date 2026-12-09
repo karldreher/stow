@@ -8,16 +8,19 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use stow::cli::{Cli, Command};
 use stow::client::{self, ExitStatus};
-use stow::server;
+use stow::server::{self, ServerError};
 use stow::store::Store;
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 /// A running server on an ephemeral loopback port.
 struct TestServer {
     /// Address the server listens on.
     addr: SocketAddr,
-    /// Keeps the server alive until the test ends.
-    _shutdown: oneshot::Sender<()>,
+    /// Stops the server when sent or dropped.
+    shutdown: oneshot::Sender<()>,
+    /// Completes once the server has drained and stopped.
+    stopped: JoinHandle<Result<(), ServerError>>,
 }
 
 impl TestServer {
@@ -28,7 +31,7 @@ impl TestServer {
             .unwrap();
         let addr = listener.local_addr().unwrap();
         let (shutdown, rx) = oneshot::channel::<()>();
-        tokio::spawn(server::serve(
+        let stopped = tokio::spawn(server::serve(
             listener,
             Arc::new(Store::default()),
             async move {
@@ -41,7 +44,8 @@ impl TestServer {
         ));
         Self {
             addr,
-            _shutdown: shutdown,
+            shutdown,
+            stopped,
         }
     }
 
@@ -403,4 +407,22 @@ async fn lock_wait_times_out_with_status_4() {
     ];
     assert_eq!(server.run(&waiter).await.0, ExitStatus::TimedOut);
     assert_eq!(server.run(&["get", "lock/build"]).await.1, "holder");
+}
+
+#[tokio::test]
+async fn shutdown_is_not_held_up_by_a_waiting_client() {
+    let server = TestServer::start().await;
+    let addr = server.addr;
+    let waiting = tokio::spawn(async move {
+        let args = ["get", "k", "--wait-for", "present", "--interval", "50"];
+        run(addr, &args).await.0
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    server.shutdown.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server.stopped)
+        .await
+        .expect("the server stops while a client is connected")
+        .unwrap()
+        .unwrap();
+    assert_eq!(waiting.await.unwrap(), ExitStatus::Unreachable);
 }
