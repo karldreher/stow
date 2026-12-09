@@ -110,13 +110,45 @@ impl std::error::Error for PersistError {}
 ///
 /// # Panics
 ///
+/// Panics if postcard fails to serialize or writing to memory fails, neither
+/// of which can happen for plain data such as [`SavedEntry`].
+pub fn encode(entries: &[SavedEntry]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    write_entries(&mut bytes, entries.iter()).expect("writing to a Vec cannot fail");
+    bytes
+}
+
+/// Writes the save-file byte layout for `entries` to `out`, encoding one entry
+/// at a time so the whole file is never held in memory.
+///
+/// # Errors
+///
+/// Returns the error from `out` if a write fails.
+///
+/// # Panics
+///
 /// Panics if postcard fails to serialize, which cannot happen for
 /// [`SavedEntry`] because it contains only plain data.
-pub fn encode(entries: &[SavedEntry]) -> Vec<u8> {
-    let mut header = Vec::with_capacity(HEADER_LEN);
-    header.extend_from_slice(MAGIC);
-    header.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-    postcard::to_extend(entries, header).expect("SavedEntry is plain data and always serializes")
+fn write_entries<I>(out: &mut impl Write, entries: I) -> io::Result<()>
+where
+    I: ExactSizeIterator,
+    I::Item: Serialize,
+{
+    /// Why serializing into a growable buffer cannot fail.
+    const PLAIN_DATA: &str = "SavedEntry is plain data and always serializes";
+
+    out.write_all(MAGIC)?;
+    out.write_all(&FORMAT_VERSION.to_le_bytes())?;
+    // postcard encodes a sequence as its length followed by each element, so
+    // writing them separately keeps the format 1 layout.
+    let mut buf = postcard::to_extend(&entries.len(), Vec::new()).expect(PLAIN_DATA);
+    out.write_all(&buf)?;
+    for entry in entries {
+        buf.clear();
+        buf = postcard::to_extend(&entry, buf).expect(PLAIN_DATA);
+        out.write_all(&buf)?;
+    }
+    Ok(())
 }
 
 /// Parses the save-file byte layout read from `path`.
@@ -289,6 +321,14 @@ mod tests {
         // files depend on these exact bytes.
         let expected = b"STOW\x01\x00\x01\x01a\x01v\x03\x00";
         assert_eq!(encode(&[entry("a")]), expected);
+    }
+
+    #[test]
+    fn encode_matches_postcard_for_a_multi_byte_entry_count() {
+        // 200 entries need a two-byte length prefix.
+        let entries: Vec<_> = (0..200).map(|i| entry(&format!("k{i}"))).collect();
+        let payload = postcard::to_extend(&entries, Vec::new()).unwrap();
+        assert_eq!(encode(&entries)[HEADER_LEN..], payload);
     }
 
     #[test]
