@@ -404,3 +404,20 @@ async fn lock_wait_times_out_with_status_4() {
     assert_eq!(server.run(&waiter).await.0, ExitStatus::TimedOut);
     assert_eq!(server.run(&["get", "lock/build"]).await.1, "holder");
 }
+
+#[tokio::test]
+async fn input_too_long_for_a_url_fails_without_panicking() {
+    let server = TestServer::start().await;
+    let long = "a".repeat(70_000);
+    let commands: [&[&str]; 6] = [
+        &["get", &long],
+        &["set", "k", "v", "--if-value", &long],
+        &["del", "k", "--if-value", &long],
+        &["keys", "--prefix", &long],
+        &["lock", &long, "--ttl", "5"],
+        &["unlock", "k", "--owner", &long],
+    ];
+    for args in commands {
+        assert_eq!(server.run(args).await.0, ExitStatus::Failure, "{}", args[0]);
+    }
+}

@@ -59,19 +59,35 @@ impl From<ExitStatus> for ExitCode {
     }
 }
 
-/// The server did not answer: the connection failed or broke mid-request.
-struct Unreachable {
-    /// Address that was contacted.
-    addr: SocketAddr,
-    /// What went wrong, for the error message.
-    cause: String,
+/// Why a request got no response.
+enum RequestError {
+    /// The server did not answer: the connection failed or broke mid-request.
+    Unreachable {
+        /// Address that was contacted.
+        addr: SocketAddr,
+        /// What went wrong, for the error message.
+        cause: String,
+    },
+    /// The request could not be built. Keys and conditions travel in the URL,
+    /// which has a length limit, so very long input ends up here.
+    Unsendable(hyper::http::Error),
 }
 
-impl Unreachable {
+impl RequestError {
     /// Prints the error to stderr and returns the matching exit status.
     fn report(self) -> ExitStatus {
-        eprintln!("error: cannot reach stow at {}: {}", self.addr, self.cause);
-        ExitStatus::Unreachable
+        match self {
+            Self::Unreachable { addr, cause } => {
+                eprintln!("error: cannot reach stow at {addr}: {cause}");
+                ExitStatus::Unreachable
+            }
+            Self::Unsendable(cause) => {
+                eprintln!(
+                    "error: cannot send the request; the key, prefix, owner, or --if-value is too long for a URL ({cause})"
+                );
+                ExitStatus::Failure
+            }
+        }
     }
 }
 
@@ -112,9 +128,9 @@ impl Client {
         Self { addr: args.addr }
     }
 
-    /// An [`Unreachable`] error for this server.
-    fn unreachable(&self, cause: impl fmt::Display) -> Unreachable {
-        Unreachable {
+    /// A [`RequestError::Unreachable`] for this server.
+    fn unreachable(&self, cause: impl fmt::Display) -> RequestError {
+        RequestError::Unreachable {
             addr: self.addr,
             cause: cause.to_string(),
         }
@@ -124,8 +140,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns [`Unreachable`] if the connection cannot be made.
-    async fn connect(&self) -> Result<SendRequest<Full<Bytes>>, Unreachable> {
+    /// Returns [`RequestError::Unreachable`] if the connection cannot be made.
+    async fn connect(&self) -> Result<SendRequest<Full<Bytes>>, RequestError> {
         let stream = TcpStream::connect(self.addr)
             .await
             .map_err(|err| self.unreachable(err))?;
@@ -140,22 +156,13 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns [`Unreachable`] if the connection breaks before a full response
-    /// arrives.
+    /// Returns [`RequestError::Unreachable`] if the connection breaks before a
+    /// full response arrives.
     async fn send(
         &self,
         sender: &mut SendRequest<Full<Bytes>>,
-        method: Method,
-        target: &str,
-        body: Bytes,
-    ) -> Result<Reply, Unreachable> {
-        let request = Request::builder()
-            .method(method)
-            .uri(target)
-            .header(HOST, self.addr.to_string())
-            .header(CONNECTION, "close")
-            .body(Full::new(body))
-            .expect("method, target, and headers are valid");
+        request: Request<Full<Bytes>>,
+    ) -> Result<Reply, RequestError> {
         let response = sender
             .send_request(request)
             .await
@@ -174,16 +181,26 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns [`Unreachable`] if the connection cannot be made or breaks
-    /// before a full response arrives.
+    /// Returns [`RequestError::Unsendable`] if `target` is too long for a URL,
+    /// or [`RequestError::Unreachable`] if the connection cannot be made or
+    /// breaks before a full response arrives.
     async fn request(
         &self,
         method: Method,
         target: &str,
         body: Bytes,
-    ) -> Result<Reply, Unreachable> {
+    ) -> Result<Reply, RequestError> {
+        // Built before connecting, so bad input is reported as such even when
+        // the server is down.
+        let request = Request::builder()
+            .method(method)
+            .uri(target)
+            .header(HOST, self.addr.to_string())
+            .header(CONNECTION, "close")
+            .body(Full::new(body))
+            .map_err(RequestError::Unsendable)?;
         let mut sender = self.connect().await?;
-        self.send(&mut sender, method, target, body).await
+        self.send(&mut sender, request).await
     }
 
     /// Sends a request whose only successful answer is 200 and returns its
@@ -202,7 +219,7 @@ impl Client {
         let reply = self
             .request(method, target, body)
             .await
-            .map_err(Unreachable::report)?;
+            .map_err(RequestError::report)?;
         if reply.status == StatusCode::OK {
             Ok(reply.body)
         } else {
@@ -211,7 +228,7 @@ impl Client {
     }
 
     /// `GET /api/v1/get/{key}`.
-    async fn get(&self, key: &str) -> Result<Reply, Unreachable> {
+    async fn get(&self, key: &str) -> Result<Reply, RequestError> {
         let target = format!("/api/v1/get/{}", encode(key, true));
         self.request(Method::GET, &target, Bytes::new()).await
     }
