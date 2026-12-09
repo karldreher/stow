@@ -26,6 +26,15 @@ struct Entry {
 }
 
 impl Entry {
+    /// An entry that expires `ttl` after `now`; `None` never expires.
+    fn new(value: Bytes, version: u64, ttl: Option<Duration>, now: Instant) -> Self {
+        Self {
+            value,
+            version,
+            expires_at: ttl.map(|ttl| now + ttl),
+        }
+    }
+
     /// Whether the entry is expired at `now`.
     fn is_expired(&self, now: Instant) -> bool {
         self.expires_at.is_some_and(|at| at <= now)
@@ -145,14 +154,7 @@ impl Store {
             _ => {}
         }
         let version = live.map_or(1, |entry| entry.version + 1);
-        entries.insert(
-            key,
-            Entry {
-                value,
-                version,
-                expires_at: ttl.map(|ttl| now + ttl),
-            },
-        );
+        entries.insert(key, Entry::new(value, version, ttl, now));
         SetOutcome::Written(version)
     }
 
@@ -225,14 +227,7 @@ impl Store {
     ) {
         let mut entries = self.lock();
         for (key, value, version, ttl) in saved {
-            entries.insert(
-                key,
-                Entry {
-                    value,
-                    version,
-                    expires_at: ttl.map(|ttl| now + ttl),
-                },
-            );
+            entries.insert(key, Entry::new(value, version, ttl, now));
         }
     }
 
