@@ -634,3 +634,48 @@ async fn expired_lease_can_be_taken_and_old_holder_cannot_release_it() {
     );
     server.stop().await;
 }
+
+/// Drives the HTTP API with values big enough to be compressed, and expects no
+/// visible difference.
+///
+/// A binary value must come back byte for byte and be refused as `format=json`
+/// with 406. A text value written by `POST` must read back raw and as JSON,
+/// report itself in full in a 409 conflict, and be deletable with a matching
+/// `if_value`.
+#[tokio::test]
+async fn values_large_enough_to_compress_behave_like_any_other() {
+    let server = TestServer::start(64 * 1024).await;
+    let text = "step=build;status=ok;".repeat(200);
+    let other = "x".repeat(text.len());
+    // Every byte value, repeated: compresses well but is not UTF-8.
+    let binary: Vec<u8> = (0..=255).collect::<Vec<u8>>().repeat(64);
+
+    assert_eq!(server.put("/api/v1/set/bin", &binary).await.status, 200);
+    assert_eq!(server.get("/api/v1/get/bin").await.body, binary);
+    assert_error(
+        &server.get("/api/v1/get/bin?format=json").await,
+        406,
+        "not_acceptable",
+    );
+
+    let posted = server
+        .post_json(&serde_json::json!({"key": "k", "value": text}))
+        .await;
+    assert_eq!(posted.status, 200);
+    assert_eq!(server.get("/api/v1/get/k").await.body, text.as_bytes());
+    let json = server.get("/api/v1/get/k?format=json").await.json();
+    assert_eq!(json["value"], text.as_str());
+
+    let conflict = server
+        .put(&format!("/api/v1/set/k?if_value={other}"), b"new")
+        .await;
+    assert_error(&conflict, 409, "conflict");
+    assert_eq!(conflict.json()["current"]["value"], text.as_str());
+
+    let query_safe = text.replace('=', "%3D").replace(';', "%3B");
+    let deleted = server
+        .delete(&format!("/api/v1/delete/k?if_value={query_safe}"))
+        .await;
+    assert_eq!(deleted.status, 200);
+    server.stop().await;
+}

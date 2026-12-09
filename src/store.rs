@@ -4,6 +4,10 @@
 //! deterministic in tests. Callers pass [`Instant::now`], a monotonic clock,
 //! so wall-clock changes never affect leases. An expired entry is invisible to
 //! every operation until the background sweep frees its memory.
+//!
+//! Large values are held compressed (see `packed`). Compression happens before
+//! the lock is taken and decompression after it is released, except for
+//! `if_value`, where the comparison and the write must be one step.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -11,14 +15,16 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 
+use crate::packed::Packed;
+
 /// Maximum key length in bytes.
 pub const MAX_KEY_LEN: usize = 32;
 
 /// A stored value and its metadata.
 #[derive(Debug)]
 struct Entry {
-    /// Raw value bytes.
-    value: Bytes,
+    /// The value, compressed when that saves memory.
+    value: Packed,
     /// Starts at 1 on create and increments on every overwrite.
     version: u64,
     /// Instant at which the entry becomes invisible; `None` never expires.
@@ -31,12 +37,36 @@ impl Entry {
         self.expires_at.is_some_and(|at| at <= now)
     }
 
-    /// Snapshot of the entry as seen at `now`.
-    fn current(&self, now: Instant) -> Current {
-        Current {
+    /// Snapshot of the entry as seen at `now`. O(1), so it is cheap to take
+    /// under the store lock.
+    fn snapshot(&self, now: Instant) -> Snapshot {
+        Snapshot {
             value: self.value.clone(),
             version: self.version,
             ttl_remaining: self.expires_at.map(|at| at.saturating_duration_since(now)),
+        }
+    }
+}
+
+/// A [`Current`] whose value has not been decompressed yet, so it can leave
+/// the lock before paying for that.
+#[derive(Debug)]
+pub(crate) struct Snapshot {
+    /// The value as the store holds it.
+    value: Packed,
+    /// Version of the entry.
+    version: u64,
+    /// Time until the entry expires; `None` if it has no TTL.
+    ttl_remaining: Option<Duration>,
+}
+
+impl Snapshot {
+    /// Decompresses the value. O(n) in its length.
+    pub(crate) fn into_current(self) -> Current {
+        Current {
+            value: self.value.unpack(),
+            version: self.version,
+            ttl_remaining: self.ttl_remaining,
         }
     }
 }
@@ -111,16 +141,21 @@ pub struct Store {
 }
 
 impl Store {
-    /// Returns the live entry for `key`. O(1) on average.
+    /// Returns the live entry for `key`. O(1) on average to find it, plus
+    /// O(n) in the value length if it has to be decompressed.
     pub fn get(&self, key: &str, now: Instant) -> Option<Current> {
-        let entries = self.lock();
-        entries
+        // The lock guard is a temporary of this statement, so it is released
+        // before the value is decompressed.
+        let found = self
+            .lock()
             .get(key)
             .filter(|entry| !entry.is_expired(now))
-            .map(|entry| entry.current(now))
+            .map(|entry| entry.snapshot(now));
+        found.map(Snapshot::into_current)
     }
 
-    /// Stores `value` under `key` if `condition` holds. O(1) on average.
+    /// Stores `value` under `key` if `condition` holds. O(1) on average to
+    /// find the key, plus O(n) in the value length to compress it.
     ///
     /// `ttl` sets the expiry; `None` clears any existing TTL. An expired
     /// entry counts as absent, so overwriting it restarts the version at 1.
@@ -132,17 +167,21 @@ impl Store {
         condition: Condition<'_>,
         now: Instant,
     ) -> SetOutcome {
+        let value = Packed::new(value);
         let mut entries = self.lock();
         let live = entries.get(&key).filter(|entry| !entry.is_expired(now));
-        match (condition, live) {
-            (Condition::IfAbsent, Some(entry)) => {
-                return SetOutcome::Conflict(entry.current(now));
-            }
+        let blocker = match (condition, live) {
+            (Condition::IfAbsent, Some(entry)) => Some(entry),
             (Condition::IfValue(_), None) => return SetOutcome::NotFound,
-            (Condition::IfValue(expected), Some(entry)) if entry.value.as_ref() != expected => {
-                return SetOutcome::Conflict(entry.current(now));
+            (Condition::IfValue(expected), Some(entry)) if !entry.value.matches(expected) => {
+                Some(entry)
             }
-            _ => {}
+            _ => None,
+        };
+        if let Some(entry) = blocker {
+            let blocker = entry.snapshot(now);
+            drop(entries);
+            return SetOutcome::Conflict(blocker.into_current());
         }
         let version = live.map_or(1, |entry| entry.version + 1);
         entries.insert(
@@ -157,14 +196,17 @@ impl Store {
     }
 
     /// Removes `key`, optionally only if its value equals `if_value`.
-    /// O(1) on average.
+    /// O(1) on average, plus O(n) in the value length when `if_value` has to
+    /// compare a compressed value.
     pub fn delete(&self, key: &str, if_value: Option<&[u8]>, now: Instant) -> DeleteOutcome {
         let mut entries = self.lock();
         let Some(entry) = entries.get(key).filter(|entry| !entry.is_expired(now)) else {
             return DeleteOutcome::NotFound;
         };
-        if if_value.is_some_and(|expected| entry.value.as_ref() != expected) {
-            return DeleteOutcome::Conflict(entry.current(now));
+        if if_value.is_some_and(|expected| !entry.value.matches(expected)) {
+            let blocker = entry.snapshot(now);
+            drop(entries);
+            return DeleteOutcome::Conflict(blocker.into_current());
         }
         entries.remove(key);
         shrink_if_sparse(&mut entries);
@@ -197,21 +239,30 @@ impl Store {
     }
 
     /// Returns every live entry with its key, in arbitrary order. O(n) in
-    /// entries plus bytes copied (values are reference-counted, so the byte
-    /// cost is shared with the store).
-    ///
-    /// Persistence uses this to write the store without exposing `Entry`.
+    /// entries plus bytes decompressed.
     pub fn snapshot(&self, now: Instant) -> Vec<(String, Current)> {
+        self.snapshot_packed(now)
+            .into_iter()
+            .map(|(key, snapshot)| (key, snapshot.into_current()))
+            .collect()
+    }
+
+    /// Like [`Store::snapshot`], but leaves values compressed. O(n) in the
+    /// number of entries; value bytes are shared with the store, not copied.
+    ///
+    /// Persistence uses this to decompress one value at a time instead of
+    /// holding them all at once.
+    pub(crate) fn snapshot_packed(&self, now: Instant) -> Vec<(String, Snapshot)> {
         let entries = self.lock();
         entries
             .iter()
             .filter(|(_, entry)| !entry.is_expired(now))
-            .map(|(key, entry)| (key.clone(), entry.current(now)))
+            .map(|(key, entry)| (key.clone(), entry.snapshot(now)))
             .collect()
     }
 
     /// Inserts entries with their saved versions, replacing any existing key.
-    /// O(n) in the number of entries.
+    /// O(n) in the number of entries and their bytes.
     ///
     /// The public `set` always recomputes the version, so persistence needs
     /// this to bring back versions exactly. Each `(key, value, version, ttl)`
@@ -222,11 +273,13 @@ impl Store {
         now: Instant,
     ) {
         let mut entries = self.lock();
+        // Only startup calls this, before the server accepts requests, so
+        // compressing under the lock delays nobody.
         for (key, value, version, ttl) in saved {
             entries.insert(
                 key,
                 Entry {
-                    value,
+                    value: Packed::new(value),
                     version,
                     expires_at: ttl.map(|ttl| now + ttl),
                 },
@@ -471,6 +524,63 @@ mod tests {
         let snapshot = store.snapshot(later);
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].0, "forever");
+    }
+
+    /// A value long and repetitive enough to be held compressed.
+    fn large() -> Bytes {
+        Bytes::from("task=build status=done;".repeat(500))
+    }
+
+    /// Stores a large repetitive value and confirms the store holds it
+    /// compressed.
+    ///
+    /// Both `get` and `snapshot` must still return the original bytes.
+    #[test]
+    fn a_compressed_value_reads_back_unchanged() {
+        let (store, now) = (Store::default(), Instant::now());
+        store.set("k".into(), large(), None, Condition::Always, now);
+        assert!(matches!(store.lock()["k"].value, Packed::Lz4 { .. }));
+        assert_eq!(store.get("k", now).unwrap().value, large());
+        assert_eq!(store.snapshot(now)[0].1.value, large());
+    }
+
+    /// Runs every conditional operation against a value that is held
+    /// compressed.
+    ///
+    /// `if_absent`, a wrong `if_value` set, and a wrong `if_value` delete must
+    /// each conflict and report the original, uncompressed value. The wrong
+    /// guess has the same length as the real value, so the comparison has to
+    /// look at the content. The right `if_value` must then allow the overwrite
+    /// and the delete.
+    #[test]
+    fn conditions_compare_compressed_values_by_their_original_bytes() {
+        let (store, now) = (Store::default(), Instant::now());
+        store.set("k".into(), large(), None, Condition::Always, now);
+        let wrong = vec![b'x'; large().len()];
+
+        let if_absent = store.set("k".into(), large(), None, Condition::IfAbsent, now);
+        let SetOutcome::Conflict(current) = if_absent else {
+            panic!("expected conflict");
+        };
+        assert_eq!(current.value, large());
+
+        let cas = store.set(
+            "k".into(),
+            Bytes::new(),
+            None,
+            Condition::IfValue(&wrong),
+            now,
+        );
+        assert!(matches!(cas, SetOutcome::Conflict(c) if c.value == large()));
+        let delete = store.delete("k", Some(&wrong), now);
+        assert!(matches!(delete, DeleteOutcome::Conflict(c) if c.value == large()));
+
+        let cas = store.set("k".into(), large(), None, Condition::IfValue(&large()), now);
+        assert_eq!(cas, SetOutcome::Written(2));
+        assert_eq!(
+            store.delete("k", Some(&large()), now),
+            DeleteOutcome::Deleted
+        );
     }
 
     #[test]

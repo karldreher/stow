@@ -14,6 +14,7 @@
 //!   under `/api/v1/`.
 //! - `mcp` answers `POST /mcp`, serving the agent skills in `skills` over
 //!   the Model Context Protocol.
+//! - `packed` compresses large values while they are held in memory.
 //! - [`persist`] reads and writes the optional `--save-file`.
 //! - `skills` compiles the `SKILL.md` files under `skills/` into the binary.
 //! - [`store`] holds the key-value state in memory.
@@ -43,6 +44,7 @@
 pub mod cli;
 pub mod client;
 mod mcp;
+mod packed;
 pub mod persist;
 pub mod server;
 mod skills;

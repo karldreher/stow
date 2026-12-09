@@ -112,7 +112,7 @@ The skills then show up as `/stow:stow` and `/stow:stow-hooks`, and Claude loads
 
 # Memory
 
-`stow` has the capability to run many instances side by side, so it keeps memory small.  The key table shrinks after large deletes and expiry sweeps.
+`stow` has the capability to run many instances side by side, so it keeps memory small.  The key table shrinks after large deletes and expiry sweeps. Values of 1 KiB or more are also compressed when that saves space, so text usually takes less memory than its size suggests.
 
 Measured on macOS arm64 with a release build (RSS from `ps`):
 

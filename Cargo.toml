@@ -1,6 +1,6 @@
 [package]
 name = "stow"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2024"
 description = "Minimal local in-memory KV server for process coordination"
 license = "MIT"
@@ -21,6 +21,9 @@ clap = { version = "4", features = ["derive", "env"] }
 http-body-util = { version = "0.1", default-features = false }
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+# Default features are off, so the memory-safe encoder and decoder have to be
+# asked for by name.
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }

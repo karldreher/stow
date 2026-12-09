@@ -408,6 +408,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+
+[[package]]
 name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -601,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "stow"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "axum",
  "bytes",
@@ -609,6 +615,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "lz4_flex",
  "postcard",
  "serde",
  "serde_json",

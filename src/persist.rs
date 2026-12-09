@@ -11,7 +11,11 @@
 //! `Instant` cannot be serialized, so TTLs are stored as absolute UNIX
 //! milliseconds and converted back to `Instant` deadlines on load. Save and
 //! load are both O(n) in entries and bytes.
+//!
+//! Values are always written uncompressed, whatever form the store holds them
+//! in, so the file layout does not depend on how memory is managed.
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -113,10 +117,28 @@ impl std::error::Error for PersistError {}
 /// Panics if postcard fails to serialize, which cannot happen for
 /// [`SavedEntry`] because it contains only plain data.
 pub fn encode(entries: &[SavedEntry]) -> Vec<u8> {
+    encode_each(entries.iter())
+}
+
+/// [`encode`] over entries produced one at a time, so that [`save`] holds only
+/// one decompressed value at once.
+///
+/// The payload is built by hand as the entry count followed by each entry,
+/// which is exactly how postcard encodes a `Vec`.
+///
+/// # Panics
+///
+/// Panics under the same conditions as [`encode`].
+fn encode_each<E: Borrow<SavedEntry>>(entries: impl ExactSizeIterator<Item = E>) -> Vec<u8> {
+    /// Why serializing cannot fail, for the two `expect` calls below.
+    const PLAIN: &str = "SavedEntry is plain data and always serializes";
     let mut header = Vec::with_capacity(HEADER_LEN);
     header.extend_from_slice(MAGIC);
     header.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-    postcard::to_extend(entries, header).expect("SavedEntry is plain data and always serializes")
+    let counted = postcard::to_extend(&entries.len(), header).expect(PLAIN);
+    entries.fold(counted, |bytes, entry| {
+        postcard::to_extend(entry.borrow(), bytes).expect(PLAIN)
+    })
 }
 
 /// Parses the save-file byte layout read from `path`.
@@ -213,23 +235,24 @@ pub fn load(path: &Path, store: &Store, now: Instant) -> Result<Option<usize>, P
 /// Returns [`PersistError::Io`] if any filesystem step fails.
 pub fn save(path: &Path, store: &Store, now: Instant) -> Result<usize, PersistError> {
     let unix_now = unix_now_ms();
-    let entries: Vec<SavedEntry> = store
-        .snapshot(now)
-        .into_iter()
-        .map(|(key, current)| SavedEntry {
+    let entries = store.snapshot_packed(now);
+    let count = entries.len();
+    let bytes = encode_each(entries.into_iter().map(|(key, snapshot)| {
+        let current = snapshot.into_current();
+        SavedEntry {
             key,
             value: current.value,
             version: current.version,
             expires_at_unix_ms: current
                 .ttl_remaining
                 .map(|ttl| unix_now.saturating_add(millis(ttl))),
-        })
-        .collect();
-    write_atomic(path, &encode(&entries)).map_err(|source| PersistError::Io {
+        }
+    }));
+    write_atomic(path, &bytes).map_err(|source| PersistError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    Ok(entries.len())
+    Ok(count)
 }
 
 /// Replaces `path` with `bytes` via temp file, `fsync`, and rename.
@@ -291,6 +314,20 @@ mod tests {
         assert_eq!(encode(&[entry("a")]), expected);
     }
 
+    /// Checks that writing entries one at a time produces the same payload as
+    /// postcard encoding the whole list at once, for 0, 1, and 200 entries.
+    ///
+    /// Save files written by earlier builds depend on that layout.
+    #[test]
+    fn encode_matches_postcards_own_list_encoding() {
+        // 200 entries need a two-byte count.
+        for count in [0, 1, 200] {
+            let entries: Vec<SavedEntry> = (0..count).map(|i| entry(&i.to_string())).collect();
+            let payload = postcard::to_extend(&entries, Vec::new()).unwrap();
+            assert_eq!(encode(&entries)[HEADER_LEN..], payload);
+        }
+    }
+
     #[test]
     fn decode_rejects_bad_magic() {
         let mut bytes = encode(&[entry("a")]);
@@ -332,6 +369,23 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// Saves a store holding a compressed value, then decodes the file
+    /// directly.
+    ///
+    /// The file must contain the original bytes, so that the format does not
+    /// depend on how memory is managed.
+    #[test]
+    fn save_writes_compressed_values_uncompressed() {
+        let path = temp_path("compressed").join("state.bin");
+        let (store, now) = (Store::default(), Instant::now());
+        let value = Bytes::from(vec![b'a'; 4096]);
+        store.set("k".into(), value.clone(), None, Condition::Always, now);
+        save(&path, &store, now).unwrap();
+        let saved = decode(&path, &fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved[0].value, value);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

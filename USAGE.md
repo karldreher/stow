@@ -49,6 +49,8 @@ What happens when a request is wrong:
 
 Values are limited to 1024 bytes by default; change it with `stow serve --max-value-size <BYTES>`, up to 1048576 (1 MiB); larger settings are refused at startup. Values over the limit get a `413` response. Keys are 1 to 32 bytes and may contain `/`.
 
+Values of 1024 bytes or more are compressed in memory with LZ4 when that saves at least an eighth of their size. You don't need to do anything, and you always get back the exact bytes you stored. Values that don't compress well, such as images or random data, are kept as they are. The size limit applies to the value as you send it, and the save file stores values uncompressed.
+
 ## Client commands
 
 The `stow` binary can call its own API, so no `curl` is needed. Every client command accepts `--addr HOST:PORT` (default `127.0.0.1:7319`, or the `STOW_ADDR` environment variable).
