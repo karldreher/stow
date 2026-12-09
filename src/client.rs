@@ -20,7 +20,9 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
-use crate::cli::{DelArgs, GetArgs, KeysArgs, LockArgs, SetArgs, UnlockArgs, WaitArgs, WaitFor};
+use crate::cli::{
+    ClientArgs, DelArgs, GetArgs, KeysArgs, LockArgs, SetArgs, UnlockArgs, WaitArgs, WaitFor,
+};
 use crate::server::KeysResponse;
 
 /// Longest pause between polls, in milliseconds. Keeps a waiter at about
@@ -104,6 +106,11 @@ struct Client {
 }
 
 impl Client {
+    /// A client for the server named by `args`.
+    fn new(args: &ClientArgs) -> Self {
+        Self { addr: args.addr }
+    }
+
     /// Sends one request on a fresh connection and reads the whole response.
     ///
     /// # Errors
@@ -278,9 +285,7 @@ impl Waiter {
 /// With `--wait-for absent` nothing is printed. A poll that sees the key in
 /// any other state than the one asked for just waits again.
 pub async fn get(args: GetArgs, out: &mut impl Write) -> ExitStatus {
-    let client = Client {
-        addr: args.client.addr,
-    };
+    let client = Client::new(&args.client);
     let mut waiter = Waiter::new(&args.wait);
     loop {
         let reply = match client.get(&args.key).await {
@@ -329,9 +334,7 @@ pub async fn set(args: SetArgs) -> ExitStatus {
         params.push(format!("if_value={}", encode(expected, false)));
     }
     let target = format!("/api/v1/set/{}{}", encode(&args.key, true), query(&params));
-    let client = Client {
-        addr: args.client.addr,
-    };
+    let client = Client::new(&args.client);
     match client
         .request(Method::PUT, &target, Bytes::from(value))
         .await
@@ -358,9 +361,7 @@ async fn delete(client: &Client, key: &str, if_value: Option<&str>) -> ExitStatu
 
 /// Runs `stow del`.
 pub async fn del(args: DelArgs) -> ExitStatus {
-    let client = Client {
-        addr: args.client.addr,
-    };
+    let client = Client::new(&args.client);
     delete(&client, &args.key, args.if_value.as_deref()).await
 }
 
@@ -372,9 +373,7 @@ pub async fn keys(args: KeysArgs, out: &mut impl Write) -> ExitStatus {
         .map(|prefix| format!("prefix={}", encode(prefix, false)))
         .collect();
     let target = format!("/api/v1/keys{}", query(&params));
-    let client = Client {
-        addr: args.client.addr,
-    };
+    let client = Client::new(&args.client);
     let reply = match client.request(Method::GET, &target, Bytes::new()).await {
         Ok(reply) => reply,
         Err(err) => return err.report(),
@@ -403,9 +402,7 @@ pub async fn lock(args: LockArgs, out: &mut impl Write) -> ExitStatus {
     let owner = args
         .owner
         .unwrap_or_else(|| format!("stow-{}", std::process::id()));
-    let client = Client {
-        addr: args.client.addr,
-    };
+    let client = Client::new(&args.client);
     let target = format!(
         "/api/v1/set/{}?if_absent=true&ttl={}",
         encode(&args.key, true),
@@ -450,8 +447,6 @@ pub async fn lock(args: LockArgs, out: &mut impl Write) -> ExitStatus {
 
 /// Runs `stow unlock`: deletes the key only if `--owner` still holds it.
 pub async fn unlock(args: UnlockArgs) -> ExitStatus {
-    let client = Client {
-        addr: args.client.addr,
-    };
+    let client = Client::new(&args.client);
     delete(&client, &args.key, Some(&args.owner)).await
 }
