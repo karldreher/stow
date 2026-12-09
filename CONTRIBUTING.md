@@ -22,10 +22,23 @@ cargo build --release --locked
 ./target/release/stow --help
 ```
 
+## Changing the version
+
+Every change that ships in a release bumps the version in each of these places, in the same pull request:
+
+| File | What to change |
+|------|----------------|
+| `Cargo.toml` | `version` |
+| `Cargo.lock` | The `stow` entry. Run `cargo build` and it updates itself. |
+| `examples/ansible/roles/stow/defaults/main.yml` | `stow_version`, so the Ansible role installs the new release |
+
+The release workflow reads the version from `Cargo.toml` and checks it against the tag. Nothing else in the repository holds a version number: the install steps in `examples/INSTALLATION.md` look up the latest release on their own. If you add another place that names a version, add it to this table.
+
+The Ansible role downloads the release that `stow_version` names, so it can't install the new version until that release is published (see below). The maintainer tags right after merge, which keeps the gap short.
+
 ## Releasing
 
 Releases are built by `.github/workflows/release.yml` when a semver tag is pushed.
 
-1. Set `version` in `Cargo.toml` and refresh `Cargo.lock` (`cargo build`).
+1. Bump the version everywhere it lives, as described in [Changing the version](#changing-the-version).
 2. Merge to `main`, then tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`. The workflow fails if the tag and `Cargo.toml` version differ.
-3. The workflow publishes the release with four archives, `SHA256SUMS`, and notes generated from merged PR titles. Confirm it by running the install script from the README.
