@@ -33,6 +33,7 @@ utoipa = { version = "6", default-features = false, features = ["macros"] }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["io-util", "rt", "net", "macros", "sync", "time"] }
+ureq = { version = "3", default-features = false }
 
 [profile.release]
 opt-level = 3
