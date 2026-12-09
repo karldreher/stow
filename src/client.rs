@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
+use hyper::client::conn::http1::{self, SendRequest};
 use hyper::header::{CONNECTION, HOST};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -111,6 +112,64 @@ impl Client {
         Self { addr: args.addr }
     }
 
+    /// An [`Unreachable`] error for this server.
+    fn unreachable(&self, cause: impl fmt::Display) -> Unreachable {
+        Unreachable {
+            addr: self.addr,
+            cause: cause.to_string(),
+        }
+    }
+
+    /// Opens an HTTP/1.1 connection to the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unreachable`] if the connection cannot be made.
+    async fn connect(&self) -> Result<SendRequest<Full<Bytes>>, Unreachable> {
+        let stream = TcpStream::connect(self.addr)
+            .await
+            .map_err(|err| self.unreachable(err))?;
+        let (sender, connection) = http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|err| self.unreachable(err))?;
+        tokio::spawn(connection);
+        Ok(sender)
+    }
+
+    /// Sends one request over `sender` and reads the whole response.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unreachable`] if the connection breaks before a full response
+    /// arrives.
+    async fn send(
+        &self,
+        sender: &mut SendRequest<Full<Bytes>>,
+        method: Method,
+        target: &str,
+        body: Bytes,
+    ) -> Result<Reply, Unreachable> {
+        let request = Request::builder()
+            .method(method)
+            .uri(target)
+            .header(HOST, self.addr.to_string())
+            .header(CONNECTION, "close")
+            .body(Full::new(body))
+            .expect("method, target, and headers are valid");
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|err| self.unreachable(err))?;
+        let status = response.status();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .map_err(|err| self.unreachable(err))?
+            .to_bytes();
+        Ok(Reply { status, body })
+    }
+
     /// Sends one request on a fresh connection and reads the whole response.
     ///
     /// # Errors
@@ -123,36 +182,8 @@ impl Client {
         target: &str,
         body: Bytes,
     ) -> Result<Reply, Unreachable> {
-        let unreachable = |cause: &dyn fmt::Display| Unreachable {
-            addr: self.addr,
-            cause: cause.to_string(),
-        };
-        let stream = TcpStream::connect(self.addr)
-            .await
-            .map_err(|err| unreachable(&err))?;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(|err| unreachable(&err))?;
-        tokio::spawn(connection);
-        let request = Request::builder()
-            .method(method)
-            .uri(target)
-            .header(HOST, self.addr.to_string())
-            .header(CONNECTION, "close")
-            .body(Full::new(body))
-            .expect("method, target, and headers are valid");
-        let response = sender
-            .send_request(request)
-            .await
-            .map_err(|err| unreachable(&err))?;
-        let status = response.status();
-        let body = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|err| unreachable(&err))?
-            .to_bytes();
-        Ok(Reply { status, body })
+        let mut sender = self.connect().await?;
+        self.send(&mut sender, method, target, body).await
     }
 
     /// Sends a request whose only successful answer is 200 and returns its
