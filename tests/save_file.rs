@@ -5,15 +5,18 @@
 
 #[path = "common/free_port.rs"]
 mod free_port;
+#[path = "common/temp_dir.rs"]
+mod temp_dir;
 
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use free_port::free_port;
+use temp_dir::temp_dir;
 
 /// Path to the compiled `stow` binary.
 const STOW: &str = env!("CARGO_BIN_EXE_stow");
@@ -69,13 +72,6 @@ impl Server {
         stream.read_to_string(&mut raw).unwrap();
         raw.split_once("\r\n\r\n").unwrap().1.to_string()
     }
-}
-
-/// A fresh directory path under the system temp directory, unique per test.
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("stow-save-file-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    dir
 }
 
 /// Renders `path` for use as a command-line argument.

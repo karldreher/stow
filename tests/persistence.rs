@@ -1,19 +1,15 @@
 //! Tests for save-file round trips through the public persistence API.
 
+#[path = "common/temp_dir.rs"]
+mod temp_dir;
+
 use std::fs;
-use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use stow::persist::{self, SavedEntry};
 use stow::store::{Condition, Store};
-
-/// A fresh path under the system temp directory, unique per test.
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("stow-persistence-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    dir
-}
+use temp_dir::temp_dir;
 
 /// Milliseconds since the UNIX epoch.
 fn unix_now_ms() -> u64 {
