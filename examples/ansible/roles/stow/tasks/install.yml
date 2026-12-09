@@ -1,0 +1,49 @@
+---
+- name: Create the install directory
+  ansible.builtin.file:
+    path: "{{ stow_install_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Read the installed version
+  ansible.builtin.command: "{{ stow_install_dir }}/stow --version"
+  register: stow_installed_version
+  changed_when: false
+  # A missing binary is expected on the first run.
+  failed_when: false
+
+- name: Download and install the release
+  when: stow_installed_version.stdout | default("") != "stow " ~ stow_version
+  block:
+    - name: Create a temporary download directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: stow-
+      register: stow_download_dir
+
+    - name: Download the release archive
+      ansible.builtin.get_url:
+        url: "{{ stow_release_url }}/stow-{{ stow_version }}-{{ stow_target }}.tar.gz"
+        dest: "{{ stow_download_dir.path }}/stow.tar.gz"
+        checksum: "sha256:{{ stow_release_url }}/SHA256SUMS"
+        mode: "0644"
+
+    - name: Unpack the release archive
+      ansible.builtin.unarchive:
+        src: "{{ stow_download_dir.path }}/stow.tar.gz"
+        dest: "{{ stow_download_dir.path }}"
+        remote_src: true
+
+    - name: Install the stow binary
+      ansible.builtin.copy:
+        src: "{{ stow_download_dir.path }}/stow-{{ stow_version }}-{{ stow_target }}/stow"
+        dest: "{{ stow_install_dir }}/stow"
+        mode: "0755"
+        remote_src: true
+      notify: Restart stow
+  always:
+    - name: Remove the temporary download directory
+      ansible.builtin.file:
+        path: "{{ stow_download_dir.path }}"
+        state: absent
+      when: stow_download_dir.path is defined
