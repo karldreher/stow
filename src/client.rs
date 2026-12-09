@@ -155,6 +155,30 @@ impl Client {
         Ok(Reply { status, body })
     }
 
+    /// Sends a request whose only successful answer is 200 and returns its
+    /// body.
+    ///
+    /// # Errors
+    ///
+    /// Reports any other outcome on stderr and returns the matching
+    /// [`ExitStatus`].
+    async fn expect_ok(
+        &self,
+        method: Method,
+        target: &str,
+        body: Bytes,
+    ) -> Result<Bytes, ExitStatus> {
+        let reply = self
+            .request(method, target, body)
+            .await
+            .map_err(Unreachable::report)?;
+        if reply.status == StatusCode::OK {
+            Ok(reply.body)
+        } else {
+            Err(reply.failure())
+        }
+    }
+
     /// `GET /api/v1/get/{key}`.
     async fn get(&self, key: &str) -> Result<Reply, Unreachable> {
         let target = format!("/api/v1/get/{}", encode(key, true));
@@ -335,14 +359,10 @@ pub async fn set(args: SetArgs) -> ExitStatus {
     }
     let target = format!("/api/v1/set/{}{}", encode(&args.key, true), query(&params));
     let client = Client::new(&args.client);
-    match client
-        .request(Method::PUT, &target, Bytes::from(value))
+    client
+        .expect_ok(Method::PUT, &target, Bytes::from(value))
         .await
-    {
-        Ok(reply) if reply.status == StatusCode::OK => ExitStatus::Success,
-        Ok(reply) => reply.failure(),
-        Err(err) => err.report(),
-    }
+        .map_or_else(|status| status, |_| ExitStatus::Success)
 }
 
 /// Sends `DELETE` for `key`, optionally guarded by `if_value`.
@@ -352,11 +372,10 @@ async fn delete(client: &Client, key: &str, if_value: Option<&str>) -> ExitStatu
         .into_iter()
         .collect();
     let target = format!("/api/v1/delete/{}{}", encode(key, true), query(&params));
-    match client.request(Method::DELETE, &target, Bytes::new()).await {
-        Ok(reply) if reply.status == StatusCode::OK => ExitStatus::Success,
-        Ok(reply) => reply.failure(),
-        Err(err) => err.report(),
-    }
+    client
+        .expect_ok(Method::DELETE, &target, Bytes::new())
+        .await
+        .map_or_else(|status| status, |_| ExitStatus::Success)
 }
 
 /// Runs `stow del`.
@@ -374,14 +393,11 @@ pub async fn keys(args: KeysArgs, out: &mut impl Write) -> ExitStatus {
         .collect();
     let target = format!("/api/v1/keys{}", query(&params));
     let client = Client::new(&args.client);
-    let reply = match client.request(Method::GET, &target, Bytes::new()).await {
-        Ok(reply) => reply,
-        Err(err) => return err.report(),
+    let body = match client.expect_ok(Method::GET, &target, Bytes::new()).await {
+        Ok(body) => body,
+        Err(status) => return status,
     };
-    if reply.status != StatusCode::OK {
-        return reply.failure();
-    }
-    match serde_json::from_slice::<KeysResponse>(&reply.body) {
+    match serde_json::from_slice::<KeysResponse>(&body) {
         Ok(response) => {
             let lines: String = response.keys.iter().map(|key| format!("{key}\n")).collect();
             print(out, lines.as_bytes())
