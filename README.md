@@ -37,13 +37,13 @@ While there are other ways, including writing to a local filesystem, this projec
 
 # Install
 
-Download the archive for your platform (macOS and Linux, arm64 and x86_64) from the [releases page](https://github.com/karldreher/stow/releases). Extract the archive and put the `stow` binary somewhere on your `PATH`.
-
-With a Rust toolchain you can build from source instead:
+stow runs on macOS and Linux, on arm64 and x86_64. Download it from the [releases page](https://github.com/karldreher/stow/releases), or build it with a Rust toolchain:
 
 ```sh
 cargo install --git https://github.com/karldreher/stow
 ```
+
+[examples/INSTALLATION.md](examples/INSTALLATION.md) shows how to install a release and how to run stow in the background with `systemd` or `launchd`.
 
 # Quick start
 
