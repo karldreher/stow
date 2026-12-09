@@ -426,37 +426,33 @@ pub async fn lock(args: LockArgs, out: &mut impl Write) -> ExitStatus {
     );
     let mut waiter = Waiter::new(&args.wait_args);
     loop {
-        if args.wait {
+        let held = args.wait && {
             let reply = match client.get(&args.key).await {
                 Ok(reply) => reply,
                 Err(err) => return err.report(),
             };
             match reply.status {
-                StatusCode::OK => {
-                    if !waiter.pause().await {
-                        return Waiter::timed_out();
-                    }
-                    continue;
-                }
-                StatusCode::NOT_FOUND => {}
+                StatusCode::OK => true,
+                StatusCode::NOT_FOUND => false,
+                _ => return reply.failure(),
+            }
+        };
+        if !held {
+            let reply = match client
+                .request(Method::PUT, &target, Bytes::from(owner.clone()))
+                .await
+            {
+                Ok(reply) => reply,
+                Err(err) => return err.report(),
+            };
+            match reply.status {
+                StatusCode::OK => return print(out, format!("{owner}\n").as_bytes()),
+                StatusCode::CONFLICT if args.wait => {}
                 _ => return reply.failure(),
             }
         }
-        let reply = match client
-            .request(Method::PUT, &target, Bytes::from(owner.clone()))
-            .await
-        {
-            Ok(reply) => reply,
-            Err(err) => return err.report(),
-        };
-        match reply.status {
-            StatusCode::OK => return print(out, format!("{owner}\n").as_bytes()),
-            StatusCode::CONFLICT if args.wait => {
-                if !waiter.pause().await {
-                    return Waiter::timed_out();
-                }
-            }
-            _ => return reply.failure(),
+        if !waiter.pause().await {
+            return Waiter::timed_out();
         }
     }
 }
