@@ -10,11 +10,12 @@
 //!
 //! `Instant` cannot be serialized, so TTLs are stored as absolute UNIX
 //! milliseconds and converted back to `Instant` deadlines on load. Save and
-//! load are both O(n) in entries and bytes.
+//! load are both O(n) in entries and bytes. Saving streams to disk, so beyond
+//! the snapshot of keys it only buffers one entry at a time.
 
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -245,7 +246,7 @@ pub fn load(path: &Path, store: &Store, now: Instant) -> Result<Option<usize>, P
 /// Returns [`PersistError::Io`] if any filesystem step fails.
 pub fn save(path: &Path, store: &Store, now: Instant) -> Result<usize, PersistError> {
     let unix_now = unix_now_ms();
-    let entries: Vec<SavedEntry> = store
+    let entries = store
         .snapshot(now)
         .into_iter()
         .map(|(key, current)| SavedEntry {
@@ -255,17 +256,21 @@ pub fn save(path: &Path, store: &Store, now: Instant) -> Result<usize, PersistEr
             expires_at_unix_ms: current
                 .ttl_remaining
                 .map(|ttl| unix_now.saturating_add(millis(ttl))),
-        })
-        .collect();
-    write_atomic(path, &encode(&entries)).map_err(|source| PersistError::Io {
+        });
+    let count = entries.len();
+    write_atomic(path, |out| write_entries(out, entries)).map_err(|source| PersistError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    Ok(entries.len())
+    Ok(count)
 }
 
-/// Replaces `path` with `bytes` via temp file, `fsync`, and rename.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Replaces `path` with whatever `write` produces, via temp file, `fsync`, and
+/// rename.
+fn write_atomic(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
@@ -275,9 +280,12 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    let mut file = File::create(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    let mut out = BufWriter::new(File::create(&tmp)?);
+    write(&mut out)?;
+    // Dropping a `BufWriter` swallows flush errors, so flush explicitly before
+    // syncing and renaming.
+    out.flush()?;
+    out.get_ref().sync_all()?;
     fs::rename(&tmp, path)?;
     // Windows cannot open a directory as a file, so only unix syncs the
     // parent; without it the rename itself may not survive a power loss.
