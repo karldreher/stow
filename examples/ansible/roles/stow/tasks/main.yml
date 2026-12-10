@@ -1,0 +1,21 @@
+---
+# tasks file for stow
+- name: Check that this operating system and processor have a release
+  ansible.builtin.assert:
+    that:
+      - ansible_facts["system"] in stow_targets
+      - ansible_facts["architecture"] in stow_targets[ansible_facts["system"]]
+    fail_msg: >-
+      No stow release for {{ ansible_facts["system"] }} on
+      {{ ansible_facts["architecture"] }}.
+
+- name: Install the stow binary
+  ansible.builtin.include_tasks: install.yml
+
+- name: Run stow as a systemd user service
+  ansible.builtin.include_tasks: linux.yml
+  when: ansible_facts["system"] == "Linux"
+
+- name: Run stow as a launchd agent
+  ansible.builtin.include_tasks: macos.yml
+  when: ansible_facts["system"] == "Darwin"
