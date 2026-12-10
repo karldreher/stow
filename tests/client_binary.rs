@@ -3,10 +3,15 @@
 
 #![cfg(unix)]
 
+#[path = "common/free_port.rs"]
+mod free_port;
+
 use std::io::Write;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
+
+use free_port::free_port;
 
 /// Path to the compiled `stow` binary.
 const STOW: &str = env!("CARGO_BIN_EXE_stow");
@@ -23,11 +28,7 @@ impl Server {
     /// Starts `stow serve` on a free port and waits until it accepts
     /// connections.
     fn start() -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         let child = Command::new(STOW)
             .args(["-q", "serve", "--port", &port.to_string()])
             .spawn()
@@ -112,11 +113,7 @@ fn lock_prints_the_default_owner_and_a_second_lock_conflicts() {
 
 #[test]
 fn unreachable_server_exits_3() {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let output = Command::new(STOW)
         .args(["get", "k", "--addr", &format!("127.0.0.1:{port}")])
         .output()

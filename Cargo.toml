@@ -1,6 +1,6 @@
 [package]
 name = "stow"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 description = "Minimal local in-memory KV server for process coordination"
 license = "MIT"

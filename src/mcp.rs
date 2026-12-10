@@ -29,6 +29,33 @@ const TTL_MS: u64 = 300_000;
 /// Short guidance returned by `server/discover`.
 const INSTRUCTIONS: &str = "stow is a local key-value server that agents use to take turns on shared resources (locks) and to agree on values (consensus). Load the stow skill before using it.";
 
+/// MIME type of every served skill file.
+const SKILL_MIME_TYPE: &str = "text/markdown";
+
+/// `_meta` key a request uses to state its protocol revision.
+const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+
+/// `_meta` key under which results identify this server.
+const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
+
+/// JSON-RPC code for a body that is not JSON.
+const PARSE_ERROR: i64 = -32700;
+
+/// JSON-RPC code for a message that is not an acceptable request.
+const INVALID_REQUEST: i64 = -32600;
+
+/// JSON-RPC code for a method this server does not have.
+const METHOD_NOT_FOUND: i64 = -32601;
+
+/// JSON-RPC code for params that are missing or name something not served.
+const INVALID_PARAMS: i64 = -32602;
+
+/// MCP code for a required header that is missing or disagrees with the body.
+const HEADER_MISMATCH: i64 = -32020;
+
+/// MCP code for a protocol revision this server does not speak.
+const UNSUPPORTED_VERSION: i64 = -32022;
+
 /// A JSON-RPC error and the HTTP status it is sent with.
 struct RpcError {
     /// HTTP status of the response.
@@ -52,25 +79,25 @@ impl RpcError {
         }
     }
 
-    /// `-32020`: a required header is missing or disagrees with the body.
+    /// [`HEADER_MISMATCH`]: a required header is missing or disagrees with the body.
     fn header_mismatch(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::BAD_REQUEST, -32020, message)
+        Self::new(StatusCode::BAD_REQUEST, HEADER_MISMATCH, message)
     }
 
-    /// `-32022`: the client asked for a protocol revision this server lacks.
+    /// [`UNSUPPORTED_VERSION`]: the client asked for a protocol revision this server lacks.
     fn unsupported_version(requested: Option<&str>) -> Self {
         let mut err = Self::new(
             StatusCode::BAD_REQUEST,
-            -32022,
+            UNSUPPORTED_VERSION,
             "Unsupported protocol version",
         );
         err.data = Some(json!({"supported": [PROTOCOL_VERSION], "requested": requested}));
         err
     }
 
-    /// `-32602`: the params are missing or name something not served.
+    /// [`INVALID_PARAMS`]: the params are missing or name something not served.
     fn invalid_params(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::OK, -32602, message)
+        Self::new(StatusCode::OK, INVALID_PARAMS, message)
     }
 
     /// Renders the error as a JSON-RPC response for request `id`.
@@ -95,18 +122,22 @@ impl RpcError {
 /// page from reaching the server through DNS rebinding.
 pub(crate) async fn handle(headers: HeaderMap, body: Bytes) -> Response {
     if !origin_allowed(&headers) {
-        return RpcError::new(StatusCode::FORBIDDEN, -32600, "Origin is not allowed")
-            .into_response(Value::Null);
+        return RpcError::new(
+            StatusCode::FORBIDDEN,
+            INVALID_REQUEST,
+            "Origin is not allowed",
+        )
+        .into_response(Value::Null);
     }
     let request: Value = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(_) => {
-            return RpcError::new(StatusCode::BAD_REQUEST, -32700, "Parse error")
+            return RpcError::new(StatusCode::BAD_REQUEST, PARSE_ERROR, "Parse error")
                 .into_response(Value::Null);
         }
     };
     let Some(method) = request["method"].as_str() else {
-        return RpcError::new(StatusCode::BAD_REQUEST, -32600, "Invalid request")
+        return RpcError::new(StatusCode::BAD_REQUEST, INVALID_REQUEST, "Invalid request")
             .into_response(Value::Null);
     };
     let Some(id) = request.get("id").cloned() else {
@@ -149,7 +180,7 @@ fn dispatch(headers: &HeaderMap, method: &str, params: &Value) -> Result<Value, 
                 "uri": skill.uri,
                 "name": skill.name,
                 "description": skill.description,
-                "mimeType": "text/markdown",
+                "mimeType": SKILL_MIME_TYPE,
                 "size": skill.text.len(),
             })).collect::<Vec<_>>(),
         }))),
@@ -168,12 +199,12 @@ fn dispatch(headers: &HeaderMap, method: &str, params: &Value) -> Result<Value, 
                 err
             })?;
             Ok(complete(json!({
-                "contents": [{"uri": skill.uri, "mimeType": "text/markdown", "text": skill.text}],
+                "contents": [{"uri": skill.uri, "mimeType": SKILL_MIME_TYPE, "text": skill.text}],
             })))
         }
         _ => Err(RpcError::new(
             StatusCode::NOT_FOUND,
-            -32601,
+            METHOD_NOT_FOUND,
             format!("Method not found: {method}"),
         )),
     }
@@ -186,7 +217,7 @@ fn dispatch(headers: &HeaderMap, method: &str, params: &Value) -> Result<Value, 
 /// unsupported-version error, which lists the version they need, rather than
 /// a header error they cannot act on.
 fn check_version(headers: &HeaderMap, method: &str, params: &Value) -> Result<(), RpcError> {
-    let meta = params["_meta"]["io.modelcontextprotocol/protocolVersion"].as_str();
+    let meta = params["_meta"][META_PROTOCOL_VERSION].as_str();
     match header_str(headers, "mcp-protocol-version") {
         None if method == "initialize" => Err(RpcError::unsupported_version(
             params["protocolVersion"].as_str(),
@@ -210,7 +241,7 @@ fn complete(mut result: Value) -> Value {
     result["ttlMs"] = json!(TTL_MS);
     result["cacheScope"] = json!("public");
     result["_meta"] = json!({
-        "io.modelcontextprotocol/serverInfo": {"name": "stow", "version": env!("CARGO_PKG_VERSION")},
+        META_SERVER_INFO: {"name": "stow", "version": env!("CARGO_PKG_VERSION")},
     });
     result
 }

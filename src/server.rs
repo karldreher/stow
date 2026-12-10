@@ -144,7 +144,8 @@ impl ApiError {
             "the key does not satisfy the requested condition",
         );
         err.current = Some(CurrentBody {
-            value: String::from_utf8(current.value.to_vec()).ok(),
+            // Validate before copying, so a binary value is never duplicated.
+            value: std::str::from_utf8(&current.value).ok().map(str::to_owned),
             version: current.version,
             ttl_remaining_ms: ttl_remaining_ms(current),
         });

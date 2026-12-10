@@ -14,13 +14,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
+use hyper::client::conn::http1::{self, SendRequest};
 use hyper::header::{CONNECTION, HOST};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
-use crate::cli::{DelArgs, GetArgs, KeysArgs, LockArgs, SetArgs, UnlockArgs, WaitArgs, WaitFor};
+use crate::cli::{
+    ClientArgs, DelArgs, GetArgs, KeysArgs, LockArgs, SetArgs, UnlockArgs, WaitArgs, WaitFor,
+};
 use crate::server::KeysResponse;
 
 /// Longest pause between polls, in milliseconds. Keeps a waiter at about
@@ -56,19 +59,35 @@ impl From<ExitStatus> for ExitCode {
     }
 }
 
-/// The server did not answer: the connection failed or broke mid-request.
-struct Unreachable {
-    /// Address that was contacted.
-    addr: SocketAddr,
-    /// What went wrong, for the error message.
-    cause: String,
+/// Why a request got no response.
+enum RequestError {
+    /// The server did not answer: the connection failed or broke mid-request.
+    Unreachable {
+        /// Address that was contacted.
+        addr: SocketAddr,
+        /// What went wrong, for the error message.
+        cause: String,
+    },
+    /// The request could not be built. Keys and conditions travel in the URL,
+    /// which has a length limit, so very long input ends up here.
+    Unsendable(hyper::http::Error),
 }
 
-impl Unreachable {
+impl RequestError {
     /// Prints the error to stderr and returns the matching exit status.
     fn report(self) -> ExitStatus {
-        eprintln!("error: cannot reach stow at {}: {}", self.addr, self.cause);
-        ExitStatus::Unreachable
+        match self {
+            Self::Unreachable { addr, cause } => {
+                eprintln!("error: cannot reach stow at {addr}: {cause}");
+                ExitStatus::Unreachable
+            }
+            Self::Unsendable(cause) => {
+                eprintln!(
+                    "error: cannot send the request; the key, prefix, owner, or --if-value is too long for a URL ({cause})"
+                );
+                ExitStatus::Failure
+            }
+        }
     }
 }
 
@@ -104,52 +123,112 @@ struct Client {
 }
 
 impl Client {
+    /// A client for the server named by `args`.
+    fn new(args: &ClientArgs) -> Self {
+        Self { addr: args.addr }
+    }
+
+    /// A [`RequestError::Unreachable`] for this server.
+    fn unreachable(&self, cause: impl fmt::Display) -> RequestError {
+        RequestError::Unreachable {
+            addr: self.addr,
+            cause: cause.to_string(),
+        }
+    }
+
+    /// Opens an HTTP/1.1 connection to the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RequestError::Unreachable`] if the connection cannot be made.
+    async fn connect(&self) -> Result<SendRequest<Full<Bytes>>, RequestError> {
+        let stream = TcpStream::connect(self.addr)
+            .await
+            .map_err(|err| self.unreachable(err))?;
+        let (sender, connection) = http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|err| self.unreachable(err))?;
+        tokio::spawn(connection);
+        Ok(sender)
+    }
+
+    /// Sends one request over `sender` and reads the whole response.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RequestError::Unreachable`] if the connection breaks before a
+    /// full response arrives.
+    async fn send(
+        &self,
+        sender: &mut SendRequest<Full<Bytes>>,
+        request: Request<Full<Bytes>>,
+    ) -> Result<Reply, RequestError> {
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|err| self.unreachable(err))?;
+        let status = response.status();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .map_err(|err| self.unreachable(err))?
+            .to_bytes();
+        Ok(Reply { status, body })
+    }
+
     /// Sends one request on a fresh connection and reads the whole response.
     ///
     /// # Errors
     ///
-    /// Returns [`Unreachable`] if the connection cannot be made or breaks
-    /// before a full response arrives.
+    /// Returns [`RequestError::Unsendable`] if `target` is too long for a URL,
+    /// or [`RequestError::Unreachable`] if the connection cannot be made or
+    /// breaks before a full response arrives.
     async fn request(
         &self,
         method: Method,
         target: &str,
         body: Bytes,
-    ) -> Result<Reply, Unreachable> {
-        let unreachable = |cause: &dyn fmt::Display| Unreachable {
-            addr: self.addr,
-            cause: cause.to_string(),
-        };
-        let stream = TcpStream::connect(self.addr)
-            .await
-            .map_err(|err| unreachable(&err))?;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(|err| unreachable(&err))?;
-        tokio::spawn(connection);
+    ) -> Result<Reply, RequestError> {
+        // Built before connecting, so bad input is reported as such even when
+        // the server is down.
         let request = Request::builder()
             .method(method)
             .uri(target)
             .header(HOST, self.addr.to_string())
             .header(CONNECTION, "close")
             .body(Full::new(body))
-            .expect("method, target, and headers are valid");
-        let response = sender
-            .send_request(request)
+            .map_err(RequestError::Unsendable)?;
+        let mut sender = self.connect().await?;
+        self.send(&mut sender, request).await
+    }
+
+    /// Sends a request whose only successful answer is 200 and returns its
+    /// body.
+    ///
+    /// # Errors
+    ///
+    /// Reports any other outcome on stderr and returns the matching
+    /// [`ExitStatus`].
+    async fn expect_ok(
+        &self,
+        method: Method,
+        target: &str,
+        body: Bytes,
+    ) -> Result<Bytes, ExitStatus> {
+        let reply = self
+            .request(method, target, body)
             .await
-            .map_err(|err| unreachable(&err))?;
-        let status = response.status();
-        let body = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|err| unreachable(&err))?
-            .to_bytes();
-        Ok(Reply { status, body })
+            .map_err(RequestError::report)?;
+        if reply.status == StatusCode::OK {
+            Ok(reply.body)
+        } else {
+            Err(reply.failure())
+        }
     }
 
     /// `GET /api/v1/get/{key}`.
-    async fn get(&self, key: &str) -> Result<Reply, Unreachable> {
+    async fn get(&self, key: &str) -> Result<Reply, RequestError> {
         let target = format!("/api/v1/get/{}", encode(key, true));
         self.request(Method::GET, &target, Bytes::new()).await
     }
@@ -225,8 +304,11 @@ impl Waiter {
     /// Starts the clock for the given `--timeout` and `--interval`.
     fn new(args: &WaitArgs) -> Self {
         Self {
+            // A deadline too far off for the clock to represent is never
+            // reached, so it is the same as waiting indefinitely.
             deadline: (args.timeout > 0)
-                .then(|| Instant::now() + Duration::from_secs(args.timeout)),
+                .then(|| Instant::now().checked_add(Duration::from_secs(args.timeout)))
+                .flatten(),
             interval: Duration::from_millis(args.interval),
             rng: seed(),
         }
@@ -278,9 +360,7 @@ impl Waiter {
 /// With `--wait-for absent` nothing is printed. A poll that sees the key in
 /// any other state than the one asked for just waits again.
 pub async fn get(args: GetArgs, out: &mut impl Write) -> ExitStatus {
-    let client = Client {
-        addr: args.client.addr,
-    };
+    let client = Client::new(&args.client);
     let mut waiter = Waiter::new(&args.wait);
     loop {
         let reply = match client.get(&args.key).await {
@@ -329,17 +409,11 @@ pub async fn set(args: SetArgs) -> ExitStatus {
         params.push(format!("if_value={}", encode(expected, false)));
     }
     let target = format!("/api/v1/set/{}{}", encode(&args.key, true), query(&params));
-    let client = Client {
-        addr: args.client.addr,
-    };
-    match client
-        .request(Method::PUT, &target, Bytes::from(value))
+    let client = Client::new(&args.client);
+    client
+        .expect_ok(Method::PUT, &target, Bytes::from(value))
         .await
-    {
-        Ok(reply) if reply.status == StatusCode::OK => ExitStatus::Success,
-        Ok(reply) => reply.failure(),
-        Err(err) => err.report(),
-    }
+        .map_or_else(|status| status, |_| ExitStatus::Success)
 }
 
 /// Sends `DELETE` for `key`, optionally guarded by `if_value`.
@@ -349,18 +423,15 @@ async fn delete(client: &Client, key: &str, if_value: Option<&str>) -> ExitStatu
         .into_iter()
         .collect();
     let target = format!("/api/v1/delete/{}{}", encode(key, true), query(&params));
-    match client.request(Method::DELETE, &target, Bytes::new()).await {
-        Ok(reply) if reply.status == StatusCode::OK => ExitStatus::Success,
-        Ok(reply) => reply.failure(),
-        Err(err) => err.report(),
-    }
+    client
+        .expect_ok(Method::DELETE, &target, Bytes::new())
+        .await
+        .map_or_else(|status| status, |_| ExitStatus::Success)
 }
 
 /// Runs `stow del`.
 pub async fn del(args: DelArgs) -> ExitStatus {
-    let client = Client {
-        addr: args.client.addr,
-    };
+    let client = Client::new(&args.client);
     delete(&client, &args.key, args.if_value.as_deref()).await
 }
 
@@ -372,17 +443,12 @@ pub async fn keys(args: KeysArgs, out: &mut impl Write) -> ExitStatus {
         .map(|prefix| format!("prefix={}", encode(prefix, false)))
         .collect();
     let target = format!("/api/v1/keys{}", query(&params));
-    let client = Client {
-        addr: args.client.addr,
+    let client = Client::new(&args.client);
+    let body = match client.expect_ok(Method::GET, &target, Bytes::new()).await {
+        Ok(body) => body,
+        Err(status) => return status,
     };
-    let reply = match client.request(Method::GET, &target, Bytes::new()).await {
-        Ok(reply) => reply,
-        Err(err) => return err.report(),
-    };
-    if reply.status != StatusCode::OK {
-        return reply.failure();
-    }
-    match serde_json::from_slice::<KeysResponse>(&reply.body) {
+    match serde_json::from_slice::<KeysResponse>(&body) {
         Ok(response) => {
             let lines: String = response.keys.iter().map(|key| format!("{key}\n")).collect();
             print(out, lines.as_bytes())
@@ -403,9 +469,7 @@ pub async fn lock(args: LockArgs, out: &mut impl Write) -> ExitStatus {
     let owner = args
         .owner
         .unwrap_or_else(|| format!("stow-{}", std::process::id()));
-    let client = Client {
-        addr: args.client.addr,
-    };
+    let client = Client::new(&args.client);
     let target = format!(
         "/api/v1/set/{}?if_absent=true&ttl={}",
         encode(&args.key, true),
@@ -413,45 +477,39 @@ pub async fn lock(args: LockArgs, out: &mut impl Write) -> ExitStatus {
     );
     let mut waiter = Waiter::new(&args.wait_args);
     loop {
-        if args.wait {
+        let held = args.wait && {
             let reply = match client.get(&args.key).await {
                 Ok(reply) => reply,
                 Err(err) => return err.report(),
             };
             match reply.status {
-                StatusCode::OK => {
-                    if !waiter.pause().await {
-                        return Waiter::timed_out();
-                    }
-                    continue;
-                }
-                StatusCode::NOT_FOUND => {}
+                StatusCode::OK => true,
+                StatusCode::NOT_FOUND => false,
+                _ => return reply.failure(),
+            }
+        };
+        if !held {
+            let reply = match client
+                .request(Method::PUT, &target, Bytes::from(owner.clone()))
+                .await
+            {
+                Ok(reply) => reply,
+                Err(err) => return err.report(),
+            };
+            match reply.status {
+                StatusCode::OK => return print(out, format!("{owner}\n").as_bytes()),
+                StatusCode::CONFLICT if args.wait => {}
                 _ => return reply.failure(),
             }
         }
-        let reply = match client
-            .request(Method::PUT, &target, Bytes::from(owner.clone()))
-            .await
-        {
-            Ok(reply) => reply,
-            Err(err) => return err.report(),
-        };
-        match reply.status {
-            StatusCode::OK => return print(out, format!("{owner}\n").as_bytes()),
-            StatusCode::CONFLICT if args.wait => {
-                if !waiter.pause().await {
-                    return Waiter::timed_out();
-                }
-            }
-            _ => return reply.failure(),
+        if !waiter.pause().await {
+            return Waiter::timed_out();
         }
     }
 }
 
 /// Runs `stow unlock`: deletes the key only if `--owner` still holds it.
 pub async fn unlock(args: UnlockArgs) -> ExitStatus {
-    let client = Client {
-        addr: args.client.addr,
-    };
+    let client = Client::new(&args.client);
     delete(&client, &args.key, Some(&args.owner)).await
 }

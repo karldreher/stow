@@ -2,9 +2,14 @@
 
 #![cfg(unix)]
 
+#[path = "common/free_port.rs"]
+mod free_port;
+
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
+
+use free_port::free_port;
 
 /// Path to the compiled `stow` binary.
 const STOW: &str = env!("CARGO_BIN_EXE_stow");
@@ -29,15 +34,6 @@ fn run_until_listening(args: &[&str], port: u16) -> Output {
         .unwrap();
     assert!(status.success());
     child.wait_with_output().unwrap()
-}
-
-/// Returns a port that is free at the time of the call.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 #[test]
