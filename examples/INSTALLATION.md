@@ -45,37 +45,9 @@ To set up several machines, or to install the binary and the service in one step
 
 > **A note on access:** stow has no passwords or permissions. By default it only accepts connections from the same machine, but every user and process on that machine can read and change every key. Please don't store secrets in it.
 
-## Change settings
-
-Settings are flags on `stow serve`, such as `--port 8080`. `stow serve --help` lists them all. Each folder's README shows where flags go in its service file.
-
-| Flag | Default | What it does |
-|------|---------|--------------|
-| `--port` | `7319` | Port to listen on |
-| `--host` | `127.0.0.1` | Address to listen on |
-| `--max-value-size` | `1024` | Largest value, in bytes (up to 1 MiB) |
-| `--save-file` | off | File that keeps data across restarts |
-| `--silent` | off | Hide startup and shutdown messages |
-
-If you change the port, tell the client commands where to look, for example in your shell profile:
-
-```sh
-export STOW_ADDR=127.0.0.1:8080
-```
-
-Be careful with `--host`. Anything other than a loopback address lets other machines on the network read and change your data, with no password.
-
-## Keep data across restarts
-
-By default stow keeps everything in memory, and it's gone when the server stops. With `--save-file <PATH>`, stow reads the file when it starts and writes it when it's asked to stop.
-
-The file is written **only** on a clean stop. If the server crashes, is force-killed, or the machine loses power, you lose the changes made since it last started. See [USAGE.md](../USAGE.md#save-file) for what happens with a missing or damaged file.
-
-Each folder's README has the exact flag and path to use.
-
 ## Upgrade
 
-Install the new version the same way as before, then restart the service. Without a save file, restarting clears your data.
+Install the new version the same way as before, then restart the service. Restarting clears the stored data.
 
 ## If something goes wrong
 
