@@ -421,3 +421,13 @@ async fn input_too_long_for_a_url_fails_without_panicking() {
         assert_eq!(server.run(args).await.0, ExitStatus::Failure, "{}", args[0]);
     }
 }
+
+#[tokio::test]
+async fn a_timeout_too_large_for_the_clock_waits_without_panicking() {
+    let server = TestServer::start().await;
+    let max = u64::MAX.to_string();
+    let lock = ["lock", "k", "--ttl", "5", "--wait", "--timeout", &max];
+    assert_eq!(server.run(&lock).await.0, ExitStatus::Success);
+    let get = ["get", "k", "--wait-for", "present", "--timeout", &max];
+    assert_eq!(server.run(&get).await.0, ExitStatus::Success);
+}

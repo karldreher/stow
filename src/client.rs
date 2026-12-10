@@ -304,8 +304,11 @@ impl Waiter {
     /// Starts the clock for the given `--timeout` and `--interval`.
     fn new(args: &WaitArgs) -> Self {
         Self {
+            // A deadline too far off for the clock to represent is never
+            // reached, so it is the same as waiting indefinitely.
             deadline: (args.timeout > 0)
-                .then(|| Instant::now() + Duration::from_secs(args.timeout)),
+                .then(|| Instant::now().checked_add(Duration::from_secs(args.timeout)))
+                .flatten(),
             interval: Duration::from_millis(args.interval),
             rng: seed(),
         }
