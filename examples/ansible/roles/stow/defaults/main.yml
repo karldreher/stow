@@ -4,7 +4,7 @@
 # Release to install, without the leading "v". Change it to upgrade. This is
 # the only place the role names a version; CONTRIBUTING.md lists the other
 # files that change with it.
-stow_version: "0.4.3"
+stow_version: "0.4.4"
 
 # File that keeps data across restarts. Empty means stow stays in memory only.
 stow_save_file: ""
