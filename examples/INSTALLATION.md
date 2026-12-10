@@ -13,15 +13,14 @@ Pick the target that matches your machine:
 | Linux, x86_64 | `x86_64-unknown-linux-musl` |
 | Linux, arm64 | `aarch64-unknown-linux-musl` |
 
-Then download the latest release and install it. This example is for Apple silicon:
+Then download the latest release with the [GitHub CLI](https://cli.github.com) and install it. This example is for Apple silicon:
 
 ```sh
 TARGET=aarch64-apple-darwin
-VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/karldreher/stow/releases/latest | sed 's/.*v//')
 
-curl -fsSLO https://github.com/karldreher/stow/releases/download/v$VERSION/stow-$VERSION-$TARGET.tar.gz
-tar -xzf stow-$VERSION-$TARGET.tar.gz
-sudo install -m 755 stow-$VERSION-$TARGET/stow /usr/local/bin/stow
+gh release download --repo karldreher/stow --pattern "*$TARGET.tar.gz"
+tar -xzf stow-*-$TARGET.tar.gz
+sudo install -m 755 stow-*-$TARGET/stow /usr/local/bin/stow
 ```
 
 Each release also lists a `SHA256SUMS` file if you want to verify the download. On macOS, a browser download may be blocked the first time you run it. This clears the block:
