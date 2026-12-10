@@ -5,7 +5,7 @@ A self-contained Ansible role that installs stow and runs it in the background o
 - On **Linux** it creates the systemd user service from [`linux`](../linux/).
 - On **macOS** it creates the LaunchAgent from [`macos`](../macos/).
 
-This is the same result as following those two folders by hand, written as a role you can run on one machine or many. The differences are that the role also installs the binary, and it fills in your home directory itself, so there's no `__HOME__` placeholder to replace.
+This is the same result as following those two folders by hand, written as a role you can run on one machine or many. The difference is that the role also installs the binary.
 
 ```
 ansible/

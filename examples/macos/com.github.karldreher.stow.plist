@@ -4,10 +4,12 @@
 <dict>
   <key>Label</key>
   <string>com.github.karldreher.stow</string>
+  <!-- Started through a shell so that $HOME is expanded; launchd does not do that itself. -->
   <key>ProgramArguments</key>
   <array>
-    <string>__HOME__/.local/bin/stow</string>
-    <string>serve</string>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec "$HOME/.local/bin/stow" serve 2&gt;&gt;"$HOME/Library/Logs/stow.log"</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -16,7 +18,5 @@
     <key>SuccessfulExit</key>
     <false/>
   </dict>
-  <key>StandardErrorPath</key>
-  <string>__HOME__/Library/Logs/stow.log</string>
 </dict>
 </plist>
