@@ -1,17 +1,15 @@
 # macOS (launchd)
 
-launchd is the macOS counterpart to systemd. This runs stow as a **LaunchAgent**: it runs as you, starts when you log in, and needs no `sudo` to set up. The service is described in [`com.github.karldreher.stow.plist`](com.github.karldreher.stow.plist):
+launchd is the macOS counterpart to systemd. This runs stow as a **LaunchAgent**: it runs as you, starts when you log in, and needs no `sudo`. The service is described in [`com.github.karldreher.stow.plist`](com.github.karldreher.stow.plist):
 
 - `ProgramArguments` is the command to run, one `<string>` per word.
 - `RunAtLoad` starts it as soon as it's loaded.
 - `KeepAlive` with `SuccessfulExit` set to `false` restarts it if it fails, and leaves it stopped if it exits cleanly.
 - `StandardErrorPath` is where stow's startup and shutdown messages go.
 
-launchd doesn't expand `~` or `$HOME`, so the log path holds a `__HOME__` placeholder. The `sed` in the install step fills in your home directory as it copies the file.
+launchd doesn't expand `~` or `$HOME`, so the binary and log paths hold a `__HOME__` placeholder. The `sed` in the install step fills in your home directory as it copies the file.
 
-For a Mac that runs unattended, see [Run it system-wide](#run-it-system-wide) below.
-
-Before you start, [install the binary](../INSTALLATION.md#install-the-binary) to `/usr/local/bin/stow`. If it lives somewhere else, change the path in `ProgramArguments`.
+Before you start, [install the binary](../INSTALLATION.md#install-the-binary) to `~/.local/bin/stow`. If it lives somewhere else, change the path in `ProgramArguments`.
 
 ## Install
 
@@ -67,21 +65,3 @@ The file is written only on a clean stop. See [the persistence section](../INSTA
 launchctl bootout gui/$(id -u)/com.github.karldreher.stow
 rm ~/Library/LaunchAgents/com.github.karldreher.stow.plist
 ```
-
-## Run it system-wide
-
-A **LaunchDaemon** runs one server for the whole Mac and starts at boot, before anyone logs in. Every user on the Mac can then read and change every key, because stow has no passwords.
-
-1. In the plist, follow the two "LaunchDaemon only" comments: add `UserName` set to `nobody`, and use `/var/log/stow.log` for the log path.
-2. Install it with `sudo`. The log file has to exist first, and `nobody` has to be able to write to it. There is no `__HOME__` to fill in, so a plain copy works:
-
-```sh
-sudo cp com.github.karldreher.stow.plist /Library/LaunchDaemons/
-sudo touch /var/log/stow.log
-sudo chown nobody /var/log/stow.log
-sudo launchctl bootstrap system /Library/LaunchDaemons/com.github.karldreher.stow.plist
-```
-
-Use `sudo launchctl print system/com.github.karldreher.stow` to check on it, and `bootout` then `bootstrap` to restart it. To remove it, run `sudo launchctl bootout system/com.github.karldreher.stow` and delete the plist and the log file.
-
-To keep data, `nobody` needs a folder it can write to: `sudo mkdir -p /usr/local/var/stow && sudo chown nobody /usr/local/var/stow`. Then use `--save-file /usr/local/var/stow/stow.bin`.

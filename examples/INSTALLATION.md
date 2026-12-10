@@ -20,31 +20,28 @@ TARGET=aarch64-apple-darwin
 
 gh release download --repo karldreher/stow --pattern "*$TARGET.tar.gz"
 tar -xzf stow-*-$TARGET.tar.gz
-sudo install -m 755 stow-*-$TARGET/stow /usr/local/bin/stow
+mkdir -p ~/.local/bin
+install -m 755 stow-*-$TARGET/stow ~/.local/bin/stow
 ```
 
 Each release also lists a `SHA256SUMS` file if you want to verify the download. On macOS, a browser download may be blocked the first time you run it. This clears the block:
 
 ```sh
-sudo xattr -d com.apple.quarantine /usr/local/bin/stow
+xattr -d com.apple.quarantine ~/.local/bin/stow
 ```
 
 To build from source instead, run `cargo install --git https://github.com/karldreher/stow`. That installs to `~/.cargo/bin/stow`, so change the path in the service file you use.
 
-Check that it works with `stow --version`.
+Check that it works with `stow --version`. If your shell can't find it, add `~/.local/bin` to your `PATH`.
 
 ## Run it in the background
 
-Pick **one** setup. Each links to a folder with the service file, the install commands, and notes on how it works. Two servers can't share a port, so the second one would fail to start.
+stow is a user-level tool: it runs as you, starts when you log in, and never needs `sudo`. Each folder has the service file, the install commands, and notes on how it works:
 
-| Setup | Starts | Runs as | Needs `sudo` |
-|-------|--------|---------|--------------|
-| [Linux (systemd)](linux/) | At login | You | No |
-| [macOS (launchd)](macos/) | At login | You | No |
+- [Linux (systemd user service)](linux/)
+- [macOS (launchd LaunchAgent)](macos/)
 
-Both run as you by default, which suits your own machine. For a server or a machine nobody logs in to, each folder's README has a short "Run it system-wide" section. It starts stow at boot instead, and uses a systemd system service or a LaunchDaemon.
-
-To set up several machines, or to install the binary and the service in one step, use the [Ansible role](ansible/). It does the Linux user service or the macOS LaunchAgent, depending on the machine.
+To set up several machines, or to install the binary and the service in one step, use the [Ansible role](ansible/). It does the right one of these for each machine.
 
 > **A note on access:** stow has no passwords or permissions. By default it only accepts connections from the same machine, but every user and process on that machine can read and change every key. Please don't store secrets in it.
 
@@ -74,7 +71,7 @@ By default stow keeps everything in memory, and it's gone when the server stops.
 
 The file is written **only** on a clean stop. If the server crashes, is force-killed, or the machine loses power, you lose the changes made since it last started. See [USAGE.md](../USAGE.md#save-file) for what happens with a missing or damaged file.
 
-Each folder's README has the exact flag and path to use. The save-file path has to be somewhere the service is allowed to write, which is why it differs between setups.
+Each folder's README has the exact flag and path to use.
 
 ## Upgrade
 

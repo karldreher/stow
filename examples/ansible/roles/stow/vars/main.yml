@@ -1,6 +1,9 @@
 ---
 # vars file for stow
 
+# Where the stow binary goes.
+stow_install_dir: "{{ ansible_facts['user_dir'] }}/.local/bin"
+
 # Release target for each operating system and processor, as reported by
 # ansible_facts["system"] and ansible_facts["architecture"].
 stow_targets:

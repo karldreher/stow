@@ -2,19 +2,8 @@
 Description=stow key-value server
 
 [Service]
-ExecStart=/usr/local/bin/stow serve
+ExecStart=%h/.local/bin/stow serve
 Restart=on-failure
 
-# System service only: uncomment these to run as a temporary, unprivileged user
-# and limit what the server can touch.
-#DynamicUser=yes
-#ProtectHome=yes
-#ProtectSystem=strict
-#PrivateTmp=yes
-#PrivateDevices=yes
-#NoNewPrivileges=yes
-#RestrictAddressFamilies=AF_INET AF_INET6
-
 [Install]
-# System service only: use multi-user.target instead.
 WantedBy=default.target

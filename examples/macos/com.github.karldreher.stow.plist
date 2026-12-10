@@ -4,10 +4,9 @@
 <dict>
   <key>Label</key>
   <string>com.github.karldreher.stow</string>
-  <!-- LaunchDaemon only: add a UserName key set to nobody here, so it does not run as root. -->
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/stow</string>
+    <string>__HOME__/.local/bin/stow</string>
     <string>serve</string>
   </array>
   <key>RunAtLoad</key>
@@ -17,7 +16,6 @@
     <key>SuccessfulExit</key>
     <false/>
   </dict>
-  <!-- LaunchDaemon only: use /var/log/stow.log instead of this path. -->
   <key>StandardErrorPath</key>
   <string>__HOME__/Library/Logs/stow.log</string>
 </dict>
