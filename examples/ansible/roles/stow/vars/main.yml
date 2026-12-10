@@ -1,0 +1,27 @@
+---
+# vars file for stow
+
+# Where the stow binary goes.
+stow_install_dir: "{{ ansible_facts['user_dir'] }}/.local/bin"
+
+# Release target for each operating system and processor, as reported by
+# ansible_facts["system"] and ansible_facts["architecture"].
+stow_targets:
+  Darwin:
+    arm64: aarch64-apple-darwin
+    x86_64: x86_64-apple-darwin
+  Linux:
+    aarch64: aarch64-unknown-linux-musl
+    x86_64: x86_64-unknown-linux-musl
+
+# Release target for this machine.
+stow_target: "{{ stow_targets[ansible_facts['system']][ansible_facts['architecture']] }}"
+
+# Base address of this version's release downloads.
+stow_release_url: "https://github.com/karldreher/stow/releases/download/v{{ stow_version }}"
+
+# Everything after the binary name in the service's command line.
+stow_serve_args: "{{ ['serve'] + (['--save-file', stow_save_file] if stow_save_file else []) + stow_args }}"
+
+# Name launchd knows the macOS service by.
+stow_launchd_label: com.github.karldreher.stow

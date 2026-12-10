@@ -1,0 +1,14 @@
+---
+# defaults file for stow
+
+# Release to install, without the leading "v". Change it to upgrade. This is
+# the only place the role names a version; CONTRIBUTING.md lists the other
+# files that change with it.
+stow_version: "0.4.3"
+
+# File that keeps data across restarts. Empty means stow stays in memory only.
+stow_save_file: ""
+
+# Extra flags for `stow serve`, one list item per word, for example
+# ["--port", "8080"].
+stow_args: []

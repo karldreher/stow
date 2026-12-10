@@ -1,0 +1,30 @@
+---
+- name: Create the LaunchAgents and Logs directories
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/Library/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - LaunchAgents
+    - Logs
+
+- name: Write the launchd agent
+  ansible.builtin.template:
+    src: "{{ stow_launchd_label }}.plist.j2"
+    dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ stow_launchd_label }}.plist"
+    mode: "0644"
+  notify: Restart stow
+
+- name: Check whether the agent is loaded
+  ansible.builtin.command: "launchctl print gui/{{ ansible_facts['user_uid'] }}/{{ stow_launchd_label }}"
+  register: stow_launchctl_print
+  changed_when: false
+  # A non-zero exit just means the agent is not loaded yet.
+  failed_when: false
+
+- name: Load the agent
+  ansible.builtin.command: >-
+    launchctl bootstrap gui/{{ ansible_facts['user_uid'] }}
+    {{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ stow_launchd_label }}.plist
+  changed_when: true
+  when: stow_launchctl_print.rc != 0

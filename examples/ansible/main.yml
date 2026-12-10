@@ -1,0 +1,5 @@
+---
+- name: Install stow and run it in the background
+  hosts: all
+  roles:
+    - role: stow

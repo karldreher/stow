@@ -1,0 +1,9 @@
+[Unit]
+Description=stow key-value server
+
+[Service]
+ExecStart=%h/.local/bin/stow serve
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

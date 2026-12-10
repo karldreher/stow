@@ -1,0 +1,9 @@
+[Unit]
+Description=stow key-value server
+
+[Service]
+ExecStart={{ stow_install_dir }}/stow {{ stow_serve_args | map('quote') | join(' ') }}
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
