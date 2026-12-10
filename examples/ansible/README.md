@@ -26,11 +26,3 @@ ansible-playbook main.yml
 You can also copy the role into your own playbook to modify as desired. 
 
 [The role's README](roles/stow/README.md) lists every variable, explains what the role does on each system, and shows how to use it from your own playbook.
-
-## Check your changes
-
-If you edit the role, lint it the same way the [reference playbooks](https://github.com/karldreher/ansible-playbooks) do:
-
-```sh
-uvx ansible-lint
-```
