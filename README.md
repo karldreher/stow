@@ -102,11 +102,13 @@ The server teaches agents how to use it. It serves two [agent skills](https://ag
 
 The skills are built into the binary, so they always match the server you're running. There's nothing else to install.
 
-For Claude Code (v2.1.331 or later), start `stow serve` and add the server once:
+For Claude Code (v2.1.331 or later), start `stow serve` and add the server once to your user profile:
 
 ```sh
-claude mcp add --transport http stow http://127.0.0.1:7319/mcp
+claude mcp add --scope user --transport http stow http://127.0.0.1:7319/mcp
 ```
+
+`--scope user` makes the server available in all of your projects. Without it, Claude Code adds the server to the current project only.
 
 The skills then show up as `/stow:stow` and `/stow:stow-hooks`, and Claude loads them when the work calls for it. Skills over MCP are in public beta in Claude Code and load in interactive sessions only, not in `claude -p`. Any other MCP client that supports the [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) can use them too.
 
